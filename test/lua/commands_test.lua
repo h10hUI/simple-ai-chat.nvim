@@ -16,6 +16,8 @@ local function make_ctx(opts)
       return opts.current_value or "stub-default"
     end,
   }
+  ctx.retry = opts.retry or function() end
+  ctx.compact = opts.compact or function() end
   return ctx, out
 end
 
@@ -85,5 +87,49 @@ return {
     assert(#state.messages == 0, "messages not cleared")
     assert(state.workflow_edit_start == nil, "workflow_edit_start not reset")
     assert_lines(out, { "", "--- cleared ---", "" })
+  end,
+
+  ["/clear also drops the summary"] = function()
+    local state = {
+      messages = { { role = "user", content = "x" } },
+      summary = "a summary",
+      workflow_edit_start = 5,
+    }
+    local ctx = make_ctx()
+    commands.handle("/clear", state, ctx)
+    assert(state.summary == nil, "summary not cleared")
+  end,
+
+  ["/retry delegates the rest of the prompt to ctx.retry"] = function()
+    local state = {}
+    local got
+    local ctx = make_ctx({ retry = function(full_rest) got = full_rest end })
+    local handled = commands.handle("/retry  edit me\nsecond line", state, ctx)
+    assert(handled == true, "retry should be handled")
+    assert(got == "edit me\nsecond line", "full_rest mismatch: " .. tostring(got))
+  end,
+
+  ["/retry without arguments passes an empty string"] = function()
+    local state = {}
+    local got = "unset"
+    local ctx = make_ctx({ retry = function(full_rest) got = full_rest end })
+    commands.handle("/retry", state, ctx)
+    assert(got == "", "expected empty full_rest, got " .. tostring(got))
+  end,
+
+  ["/compact delegates the rest of the prompt to ctx.compact"] = function()
+    local state = {}
+    local got = "unset"
+    local ctx = make_ctx({ compact = function(full_rest) got = full_rest end })
+    local handled = commands.handle("/compact extra", state, ctx)
+    assert(handled == true, "compact should be handled")
+    assert(got == "extra", "full_rest mismatch: " .. tostring(got))
+  end,
+
+  ["names returns sorted command names including retry and compact"] = function()
+    local names = commands.names()
+    assert(vim.deep_equal(names, {
+      "clear", "compact", "model", "pin", "quit", "retry", "system", "unpin", "workflow",
+    }), "unexpected names: " .. vim.inspect(names))
   end,
 }

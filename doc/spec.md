@@ -37,9 +37,12 @@ lua/
     init.lua           # setup()
     chat.lua           # チャットウィンドウ管理
     claude_md.lua      # CLAUDE.md の読み込みと @import 展開
+    commands.lua       # スラッシュコマンド
+    completion.lua     # 入力ペインの補完（omnifunc）
     diff.lua           # 差分適用ロジック
     context.lua        # コンテキスト収集
     job.lua            # Deno プロセス管理
+    workflow.lua       # /workflow の実行
 deno/
   main.ts              # Deno エントリポイント
   api.ts               # Anthropic API クライアント
@@ -97,6 +100,7 @@ deno/
 | `i` | 入力ペインにフォーカス |
 | `ga` | カーソル下のコードブロックを差分適用 |
 | `gA` | すべてのコードブロックを差分適用 |
+| `gH` | カーソル下のブロックの SEARCH/REPLACE ペアを 1 つずつ確認して適用 |
 | `gy` | カーソル下のコードブロックをヤンク |
 | `]]` / `[[` | 次 / 前のコードブロックへジャンプ |
 | `<C-c>` | ストリーミング中断 |
@@ -111,6 +115,9 @@ deno/
 | `<Esc>` | 出力ペインにフォーカス |
 | `<C-j>` | 出力ペインにフォーカス（`<Esc>` と同じ。normal モード） |
 | `<Up>` / `<Down>` | プロンプト履歴 |
+| `<C-x><C-o>` | 入力補完（`/` コマンド名、`@` トークン、`@file:` パス） |
+
+補完は入力バッファの `omnifunc`（`v:lua.require'ai-chat.completion'.omnifunc`）で提供する。グローバルのマップ（fzf-complete 等）に奪われないよう、入力バッファに限り `<C-x><C-o>` をバッファローカルの noremap で固定する。それ以外の専用キーマップや自動ポップアップは追加しない。詳細は `doc/input-completion-spec.md`。
 
 ---
 
@@ -181,12 +188,19 @@ deno/
 
 | コマンド | 動作 |
 |---|---|
-| `/clear` | 会話履歴をクリア |
+| `/clear` | 会話履歴と要約をクリア |
 | `/quit` | チャットを閉じる |
 | `/pin <context...>` | コンテキストタイプをスティッキーに追加 |
 | `/unpin [context]` | スティッキーを解除（引数なしで全解除） |
 | `/model [name]` | 使用モデルを切り替え（引数なしで現在のモデルを表示） |
 | `/system <text>` | システムプロンプトを設定 |
+| `/retry` | 直近の通常チャット要求を、履歴を重複させずに再生成 |
+| `/retry <text>` | 直近の user プロンプトを `<text>` に置き換えて再生成 |
+| `/compact` | 会話履歴を要約し、以降の通常チャットの system に引き継ぐ |
+
+`/retry` は引数なしでは保存済みの user content をそのまま再送し、`@` の再展開や `@cmd` の再実行はしない。`/retry <text>` は通常送信と同じ経路（スティッキー・`@` 展開）を通る。どちらも古い assistant 応答を置き換え、user を二重に積まない。詳細は `doc/retry-spec.md`。
+
+`/compact` は専用の system で `state.messages` を要約し、成功したら `state.summary` に保存して `state.messages` を空にする。通常チャットと `/retry` の system には `## これまでの会話の要約` として挿入されるが、`/workflow` の step には渡さない。空の要約・引数あり・履歴なしはエラーになる。詳細は `doc/compact-spec.md`。
 
 ---
 
@@ -234,6 +248,20 @@ SEARCH/REPLACE マーカーが含まれない場合、コードブロック内�
 
 SEARCH 文字列がファイル内に見つからない場合は通知してタブは開かない。
 
+### ペア単位の確認（`gH`）
+
+カーソル下の 1 ブロックに含まれる SEARCH/REPLACE ペアを 1 つずつ vimdiff タブで確認し、採用（`<CR>`）または却下（`q`）する。
+
+1. 対象から現在の内容を作業用テキスト `working` として読む。
+2. ペアをブロック内の順に処理する。各ペアを `working` に適用した `candidate` を作り、`working` と `candidate` の vimdiff タブを開く。
+3. `<CR>` で採用（右ペインの内容を `working` に反映）、`q` で却下。`]]` / `[[` は hunk 移動。
+4. SEARCH が見つからないペアは却下として数え、そのペアのタブを開かずに次へ進む。構造エラー（マーカーの欠落・順序違い）は、ペア数やフォールバックより先に中止する。
+5. 全ペアの決定後、採用が 1 つ以上あるときだけ `apply` を 1 回呼ぶ。`ai-chat: applied <a>/<t> pairs (<r> rejected)` を通知する。採用 0 なら書き込まず `ai-chat: no pairs applied`。
+6. `<CR>` / `q` 以外でタブを閉じた場合は中断し、書き込みも結果通知もしない。
+7. SEARCH/REPLACE マーカーが 1 つも無いブロックは `ga` と同じ全文置換の差分にフォールバックする。
+
+`gH` は `state.diff_queue` を使わず、`ga` / `gA` の挙動を変えない。書き込みは全ペア決定後の 1 回だけ。詳細は `doc/hunk-apply-spec.md`。
+
 ### AI への指示（プラグイン組み込み）
 
 プラグインは送信時、上記書式（特に SEARCH/REPLACE）の指示文をデフォルト system プロンプトとして自動で前置する。ユーザーが `/system` で設定した内容はその後ろに追記される。これにより AI は常に部分書き換えの SEARCH/REPLACE で変更を返すようになる。
@@ -254,8 +282,14 @@ SEARCH 文字列がファイル内に見つからない場合は通知してタ�
 
 <CLAUDE.md の内容（存在すれば）>
 
+## これまでの会話の要約
+
+<state.summary（存在すれば。通常チャットと /retry のみ。workflow には渡さない）>
+
 <ユーザーが /system で設定した内容（存在すれば）>
 ```
+
+`/compact` の要約生成だけは、この構造を使わず専用の `COMPACT_SYSTEM` を system にする（CLAUDE.md・persona・`/system` を混ぜない）。
 
 ---
 
@@ -329,7 +363,7 @@ require('ai-chat').setup({
 
 **完了条件**
 
-- spec.md「UI 仕様」「キーマップ」のうち、出力ペインのコードブロック系キー（`ga` / `gA` / `gy` / `]]` / `[[`）とスティッキー表示行を除く要素が動作する
+- spec.md「UI 仕様」「キーマップ」のうち、出力ペインのコードブロック系キー（`ga` / `gA` / `gH` / `gy` / `]]` / `[[`）とスティッキー表示行を除く要素が動作する
 
 ### Step 3: コンテキスト収集（`@` プレフィックス）
 
@@ -364,7 +398,7 @@ require('ai-chat').setup({
 - コードブロック検出（` ``` ` で囲まれた範囲）
 - ヘッダから言語・パスを抽出（` ```lua:lua/foo.lua ` 形式）。パス無し時は直前フォーカスバッファを対象
 - `vim.diff()` で差分生成、新規タブで差分バッファ表示、`<CR>` 適用 / `q` キャンセル
-- `ga` / `gA` / `gy` / `]]` / `[[`
+- `ga` / `gA` / `gH` / `gy` / `]]` / `[[`
 
 **完了条件**
 

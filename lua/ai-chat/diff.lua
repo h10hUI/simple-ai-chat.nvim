@@ -313,4 +313,182 @@ function M.show_diff_for_block(block, state, on_done)
   end
 end
 
+-- gH の入口。ブロック内の SEARCH/REPLACE ペアと構造エラーを返す。
+function M.scan_pairs(block)
+  return scan_search_replace(block.body_lines)
+end
+
+-- gH 用の vimdiff タブを 1 ペア分開き、決定を cb(decision, adopted_lines) で返す。
+-- decision は "adopt" / "reject" / "abort"。タブを <CR> / q 以外で閉じた場合は "abort"。
+local function review_pair_tab(block, target, current_lines, candidate_lines, cb)
+  local label_target = (target.path ~= "" and target.path) or "[buffer]"
+
+  vim.cmd("tabnew")
+  local tabpage = vim.api.nvim_get_current_tabpage()
+
+  local left_win = vim.api.nvim_get_current_win()
+  local left_buf = vim.api.nvim_get_current_buf()
+  vim.bo[left_buf].buftype = "nofile"
+  vim.bo[left_buf].bufhidden = "wipe"
+  vim.bo[left_buf].swapfile = false
+  vim.api.nvim_buf_set_lines(left_buf, 0, -1, false, current_lines)
+  pcall(vim.api.nvim_buf_set_name, left_buf, "[ai-chat current] " .. label_target)
+  if block.lang and block.lang ~= "" then
+    pcall(function() vim.bo[left_buf].filetype = block.lang end)
+  end
+  vim.cmd("diffthis")
+  vim.wo[left_win].foldenable = false
+
+  vim.cmd("rightbelow vnew")
+  local right_win = vim.api.nvim_get_current_win()
+  local right_buf = vim.api.nvim_get_current_buf()
+  vim.bo[right_buf].buftype = "nofile"
+  vim.bo[right_buf].bufhidden = "wipe"
+  vim.bo[right_buf].swapfile = false
+  vim.api.nvim_buf_set_lines(right_buf, 0, -1, false, candidate_lines)
+  pcall(vim.api.nvim_buf_set_name, right_buf, "[ai-chat new] " .. label_target)
+  if block.lang and block.lang ~= "" then
+    pcall(function() vim.bo[right_buf].filetype = block.lang end)
+  end
+  vim.cmd("diffthis")
+  vim.wo[right_win].foldenable = false
+
+  local decided = false
+  local group = vim.api.nvim_create_augroup("ai-chat-hunk-review-" .. tabpage, { clear = true })
+
+  local function close_tab()
+    if vim.api.nvim_tabpage_is_valid(tabpage) then
+      local nr = vim.api.nvim_tabpage_get_number(tabpage)
+      pcall(vim.cmd, "tabclose " .. nr)
+    end
+    pcall(vim.api.nvim_del_augroup_by_id, group)
+  end
+
+  local function decide(decision)
+    if decided then return end
+    decided = true
+    local adopted_lines
+    if decision == "adopt" and vim.api.nvim_buf_is_valid(right_buf) then
+      adopted_lines = vim.api.nvim_buf_get_lines(right_buf, 0, -1, false)
+    end
+    close_tab()
+    vim.schedule(function() cb(decision, adopted_lines) end)
+  end
+
+  -- キー以外（:q / :tabclose など）で閉じられたら中断する。
+  local function on_closed()
+    if decided then return end
+    decided = true
+    pcall(vim.api.nvim_del_augroup_by_id, group)
+    -- 片方のウィンドウだけ閉じられても、残りのレビュー用タブを残さない。
+    vim.schedule(function()
+      close_tab()
+      cb("abort")
+    end)
+  end
+  vim.api.nvim_create_autocmd("WinClosed", { group = group, pattern = tostring(left_win), callback = on_closed })
+  vim.api.nvim_create_autocmd("WinClosed", { group = group, pattern = tostring(right_win), callback = on_closed })
+
+  for _, b in ipairs({ left_buf, right_buf }) do
+    vim.keymap.set("n", "<CR>", function() decide("adopt") end,
+      { buffer = b, silent = true, desc = "ai-chat: adopt pair" })
+    vim.keymap.set("n", "q", function() decide("reject") end,
+      { buffer = b, silent = true, desc = "ai-chat: reject pair" })
+    vim.keymap.set("n", "]]", function() vim.cmd("normal! ]c") end,
+      { buffer = b, silent = true, desc = "ai-chat: next diff hunk" })
+    vim.keymap.set("n", "[[", function() vim.cmd("normal! [c") end,
+      { buffer = b, silent = true, desc = "ai-chat: prev diff hunk" })
+  end
+end
+
+-- gH: カーソル下のブロックのペアを 1 つずつ確認し、採用分だけを全決定後に 1 回書き込む。
+-- deps は { confirm, notify, show_diff, apply }。テストで差し替える。
+function M.review_block_pairs(block, state, deps)
+  deps = deps or {}
+  local notify = deps.notify or function(msg, level)
+    vim.notify(msg, level, { title = "ai-chat" })
+  end
+  local show_diff = deps.show_diff or M.show_diff_for_block
+  local apply_fn = deps.apply or apply
+
+  local target = resolve_target(block, state)
+  if not target then
+    notify("No target file or buffer for diff", vim.log.levels.ERROR)
+    return
+  end
+
+  local pairs_list, errs = scan_search_replace(block.body_lines)
+  -- 構造エラーはペア数やフォールバックより先に中止する。
+  if #errs > 0 then
+    notify("ai-chat diff: " .. errs[1], vim.log.levels.ERROR)
+    return
+  end
+  -- マーカーが 1 つも無いブロックは既存の全文置換差分にフォールバックする。
+  if #pairs_list == 0 then
+    show_diff(block, state, nil)
+    return
+  end
+
+  local confirm = deps.confirm or function(current_lines, candidate_lines, _, cb)
+    review_pair_tab(block, target, current_lines, candidate_lines, cb)
+  end
+
+  local working = read_target_lines(target)
+  local base = vim.deepcopy(working)
+  local total = #pairs_list
+  local adopted, rejected = 0, 0
+  local i = 1
+  local aborted = false
+
+  local function finish()
+    if adopted > 0 then
+      -- レビュー中にターゲットが編集されていたら、古い内容での上書きを避けて中止する。
+      if not vim.deep_equal(read_target_lines(target), base) then
+        notify("ai-chat: target changed during review; nothing applied", vim.log.levels.WARN)
+        return
+      end
+      apply_fn(target, working)
+      notify(string.format("ai-chat: applied %d/%d pairs (%d rejected)", adopted, total, rejected),
+        vim.log.levels.INFO)
+    else
+      notify("ai-chat: no pairs applied", vim.log.levels.INFO)
+    end
+  end
+
+  local step
+  step = function()
+    if aborted then return end
+    if i > total then
+      finish()
+      return
+    end
+    local pair = pairs_list[i]
+    local index = i
+    i = i + 1
+    local candidate, err = apply_pairs(working, { pair })
+    if err then
+      -- SEARCH が見つからないペアは却下として数え、残りの確認を続行する。
+      notify("ai-chat diff: SEARCH block #" .. index .. " not found in target", vim.log.levels.ERROR)
+      rejected = rejected + 1
+      vim.schedule(step)
+      return
+    end
+    confirm(working, candidate, index, function(decision, adopted_lines)
+      if decision == "adopt" then
+        working = adopted_lines or candidate
+        adopted = adopted + 1
+        vim.schedule(step)
+      elseif decision == "reject" then
+        rejected = rejected + 1
+        vim.schedule(step)
+      else
+        -- 中断: 書き込みも結果通知もしない。
+        aborted = true
+      end
+    end)
+  end
+
+  step()
+end
+
 return M

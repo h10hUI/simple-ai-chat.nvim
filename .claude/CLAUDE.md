@@ -15,7 +15,12 @@ Neovim 上で動作する AI チャットプラグイン。**Lua（UI／Neovim �
   - `doc/cmd-context-spec.md`：`@cmd` コンテキスト（外部コマンド出力の添付）。
   - `doc/claude-md-import-spec.md`：CLAUDE.md の `@import` 展開と `~/.claude/CLAUDE.md` の読み込み。
   - `doc/workflow-spec.md`：`/workflow`（複数ペルソナによる plan → implement → review → fix のループ実行）。
-- ディレクトリ構成：`plugin/ai-chat.lua` / `lua/ai-chat/{init,chat,claude_md,commands,context,diff,job,workflow}.lua` / `deno/{main,api}.ts`。
+  - `doc/model-show-spec.md`：`/model` を引数なしで実行したときの現在モデル表示。
+  - `doc/retry-spec.md`：`/retry`（直近要求の再生成。`/retry <text>` で置き換え）。
+  - `doc/compact-spec.md`：`/compact`（会話履歴の要約と system への引き継ぎ）。
+  - `doc/hunk-apply-spec.md`：`gH`（SEARCH/REPLACE ペア単位の確認と適用）。
+  - `doc/input-completion-spec.md`：入力ペインの omnifunc 補完（`/` コマンド名、`@` トークン、`@file:` パス）。
+- ディレクトリ構成：`plugin/ai-chat.lua` / `lua/ai-chat/{init,chat,claude_md,commands,completion,context,diff,job,workflow}.lua` / `deno/{main,api}.ts`。
 - Deno 側のタスクは `deno/deno.json` に定義されている（`run` / `fmt` / `lint` / `test`）。Lua 側のテストは `test/lua/` の自前ランナーで実行する（リポジトリルートで `nvim --headless -u NONE -l test/lua/run.lua`。テストは `test/lua/*_test.lua`、外部プラグイン依存なし）。Lua 側のリントは未導入。導入する際はこの CLAUDE.md にも追記すること。
 
 ## アーキテクチャの肝
@@ -28,12 +33,17 @@ Neovim 上で動作する AI チャットプラグイン。**Lua（UI／Neovim �
 - API キーは環境変数 `ANTHROPIC_API_KEY`（Deno プロセス側で読む）。`providers` にマッチしたモデル（例: DeepSeek）では、Lua 側が `api_key_env` の値を `ANTHROPIC_API_KEY` として Deno に渡し、`--allow-net` もその host に絞る。キー未設定時は Anthropic のキーにフォールバックせずエラーにする。
 - 外部コマンドの実行は Lua 側（`@cmd`）だけで行う。AI の応答に含まれるコマンドの自動実行（tool use）はしない。必要なときは AI がユーザーに `` @cmd:`...` `` の実行を依頼する（`BASE_SYSTEM` で指示）。
 
+- 要約（`/compact`）も Lua 側の状態として保持する（`state.summary`）。通常チャットと `/retry` の system にだけ `## これまでの会話の要約` として挿入し、`/workflow` の step には渡さない。要約生成自体は専用の `COMPACT_SYSTEM` を使い、CLAUDE.md・persona・`/system` を混ぜない。
+- `/retry` は引数なしだと保存済みの user content を再送する（`@` の再展開・`@cmd` の再実行はしない）。古い assistant 応答は置き換え、user を二重に積まない。`/retry` と `/compact` は実行中ジョブ（`state.job_id` / `state.workflow`）がある間は何もしない。
+
 ## 守るべき設計ルール
 
 - **コンテキストは `@` プレフィックスで明示指定する方式のみ**。自動挿入はしない。対応タイプは `@buf` / `@bufs` / `@sel` / `@file:<path>` / `@diag` / `` @cmd:`<command>` `` の 6 種。新しいタイプを足す際は spec.md の表を更新する。
 - `@cmd` はスティッキー非対応（送信のたびに再実行されるため）。出力はチャット出力ペインにも表示する。
 - スティッキーコンテキストは**セッションスコープ**（チャットを閉じたらリセット）。プロンプト送信時に先頭へ自動付与するが、ユーザーが本文中で明示指定したものと重複させない。
 - **差分適用のコードブロックヘッダは ` ```<lang>:<path> ` 形式**でファイルパスを指定する規約（例: ` ```lua:lua/ai-chat/chat.lua `）。ヘッダにパスが無い場合は、チャットを開く直前にフォーカスしていた編集バッファを対象とする。AI への指示プロンプトにもこの規約を含める想定。
+- `gH` は `state.diff_queue` を使わず、ペアを 1 つずつ確認して**全決定後に 1 回だけ**書き込む。確認中にターゲットが変更されていたら、何も適用せず警告する。
+- 入力補完は入力バッファの `omnifunc`（`<C-x><C-o>`）だけで提供する。ユーザーのグローバルな挿入モードマップ（fzf-complete 等）と衝突しないよう、入力バッファ限定で `<C-x><C-o>` をバッファローカル noremap で固定している。それ以外の専用キーマップや自動ポップアップは足さない。
 - チャット出力ペインは `filetype=ai-chat` / Markdown シンタックス / `nomodifiable`。出力は追記のみ。入力ペインは別バッファとして 2 ペイン構成。
 
 ## 実装の進め方

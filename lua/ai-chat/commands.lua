@@ -4,6 +4,8 @@ local handlers = {}
 
 function handlers.clear(state, _, _, ctx)
   state.messages = {}
+  state.last_prompt = nil
+  state.summary = nil
   state.workflow_edit_start = nil
   ctx.append_output_lines({ "", "--- cleared ---", "" })
 end
@@ -63,6 +65,24 @@ end
 
 function handlers.workflow(_, _, _, ctx, full_rest)
   ctx.run_workflow(full_rest)
+end
+
+function handlers.retry(_, _, _, ctx, full_rest)
+  ctx.retry(full_rest)
+end
+
+function handlers.compact(_, _, _, ctx, full_rest)
+  ctx.compact(full_rest)
+end
+
+-- 入力補完用に、登録済みコマンド名を昇順で返す。
+function M.names()
+  local names = {}
+  for name in pairs(handlers) do
+    table.insert(names, name)
+  end
+  table.sort(names)
+  return names
 end
 
 function M.handle(prompt, state, ctx)
