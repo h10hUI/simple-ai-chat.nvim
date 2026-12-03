@@ -30,6 +30,11 @@ local BASE_SYSTEM = [[
 ユーザーがこれをプロンプトに含めて送信すると、実行結果があなたに渡されます。
 ]]
 
+-- /compact の要約生成にだけ使う system。BASE_SYSTEM / CLAUDE.md / persona / /system は混ぜない。
+local COMPACT_SYSTEM = [[
+これまでの会話を、以降の会話に引き継ぐための要約に圧縮してください。目的・制約・決定事項・未解決の課題・変更したファイル・重要な事実を含め、要約本文だけを返してください。
+]]
+
 local function resolve_provider(providers, model)
   for _, p in ipairs(providers or {}) do
     if model:match(p.match) then return p end
@@ -37,12 +42,16 @@ local function resolve_provider(providers, model)
   return nil
 end
 
--- BASE_SYSTEM + CLAUDE.md + persona + /system + notice の順に連結する（persona / notice は workflow 用）
-local function build_system(user_system, persona, notice)
+-- BASE_SYSTEM + CLAUDE.md + 要約 + persona + /system + notice の順に連結する。
+-- 要約は通常チャットだけが渡す（workflow は渡さない）。persona / notice は workflow 用。
+local function build_system(user_system, persona, notice, summary)
   local parts = { BASE_SYSTEM }
   local claude_md = claude_md_loader.read(vim.fn.getcwd())
   if claude_md and claude_md ~= "" then
     table.insert(parts, claude_md)
+  end
+  if summary and summary ~= "" then
+    table.insert(parts, "## これまでの会話の要約\n\n" .. summary)
   end
   if persona and persona ~= "" then
     table.insert(parts, persona)
@@ -182,6 +191,8 @@ local function build_cmd_ctx(opts)
     close = function() M.close() end,
     run_workflow = function(full_rest) M.run_workflow(opts, full_rest) end,
     current_model = function() return current_model(opts) end,
+    retry = function(full_rest) M.retry(opts, full_rest) end,
+    compact = function(full_rest) M.compact(opts, full_rest) end,
   }
 end
 
@@ -201,6 +212,7 @@ local function setup_output_keymaps(buf)
   end, "ai-chat: pin context under cursor")
   bufmap(buf, "n", "ga", function() require("ai-chat").apply_block_at_cursor() end, "ai-chat: apply diff at cursor")
   bufmap(buf, "n", "gA", function() require("ai-chat").apply_all_blocks() end, "ai-chat: apply all diffs")
+  bufmap(buf, "n", "gH", function() require("ai-chat").review_block_pairs_at_cursor() end, "ai-chat: review diff pairs at cursor")
   bufmap(buf, "n", "gy", function() require("ai-chat").yank_block_at_cursor() end, "ai-chat: yank code block")
   bufmap(buf, "n", "]]", function() require("ai-chat").next_block() end, "ai-chat: next code block")
   bufmap(buf, "n", "[[", function() require("ai-chat").prev_block() end, "ai-chat: prev code block")
@@ -232,6 +244,7 @@ function M.open(opts)
   state.stickies = {}
   state.system = ""
   state.session_model = nil
+  state.summary = nil
 
   vim.cmd("topleft vsplit")
   state.output_win = vim.api.nvim_get_current_win()
@@ -263,6 +276,8 @@ function M.open(opts)
   vim.bo[state.input_buf].swapfile = false
   vim.bo[state.input_buf].filetype = "ai-chat-input"
   vim.bo[state.input_buf].modifiable = true
+  -- <C-x><C-o> で / コマンド・@ トークン・@file: パスを補完する（新規キーマップは追加しない）
+  vim.bo[state.input_buf].omnifunc = "v:lua.require'ai-chat.completion'.omnifunc"
   vim.api.nvim_win_set_buf(state.input_win, state.input_buf)
 
   update_winbar()
@@ -358,9 +373,10 @@ local function apply_stickies(prompt)
   return table.concat(additions, " ") .. " " .. prompt
 end
 
--- 出力 buf に表示するユーザー発言（原文と @cmd の出力）
-local function user_lines(prompt, cmd_blocks)
-  local lines = { "**You**:", "" }
+-- 出力 buf に表示するユーザー発言（原文と @cmd の出力）。
+-- suffix はヘッダのラベルで、nil なら `**You**:`、"(retry)" なら `**You** (retry):`。
+local function user_lines(prompt, cmd_blocks, suffix)
+  local lines = { "**You**" .. (suffix or "") .. ":", "" }
   for _, line in ipairs(vim.split(prompt, "\n", { plain = true })) do
     table.insert(lines, line)
   end
@@ -489,6 +505,22 @@ local function run_request(opts, req, cb)
   })
 end
 
+-- 通常チャット要求を送信し、応答を state.messages に積む。
+-- /send と /retry が同じ送信経路（system の要約付与を含む）を使うために共通化する。
+local function request_chat(opts, model)
+  run_request(opts, {
+    model = model,
+    system = build_system(state.system, nil, nil, state.summary),
+    messages = state.messages,
+  }, {
+    on_done = function(text)
+      if #text > 0 then
+        table.insert(state.messages, { role = "assistant", content = text })
+      end
+    end,
+  })
+end
+
 function M.send(opts)
   if state.job_id or state.workflow then return end
   if not is_open() then return end
@@ -506,6 +538,7 @@ function M.send(opts)
   end
 
   table.insert(state.prompt_history, prompt)
+  state.last_prompt = prompt
   state.history_index = nil
   state.workflow_edit_start = nil
 
@@ -520,15 +553,113 @@ function M.send(opts)
 
   table.insert(state.messages, { role = "user", content = user_content })
 
+  request_chat(opts, model)
+end
+
+-- 直近の user 要求を履歴重複なしで再生成する。
+-- full_rest が空なら保存済みの user content を再送し、非空ならその内容で user を置き換える。
+function M.retry(opts, full_rest)
+  if state.job_id or state.workflow then return end
+  if not is_open() then return end
+
+  -- 対象 user の検証は状態を変更する前に行う。
+  local target_idx
+  for i = #state.messages, 1, -1 do
+    if state.messages[i].role == "user" then
+      target_idx = i
+      break
+    end
+  end
+  if not target_idx then
+    output_append({ "", "[ERROR] /retry: no previous request", "" })
+    return
+  end
+
+  local text = (full_rest or ""):gsub("^%s+", ""):gsub("%s+$", "")
+  local edited = #text > 0
+  local model = current_model(opts)
+
+  -- 古い assistant 応答を履歴から取り除く（置換のため残さない）。
+  if #state.messages > 0 and state.messages[#state.messages].role == "assistant" then
+    table.remove(state.messages)
+  end
+
+  local display_prompt
+  local cmd_blocks = {}
+
+  if edited then
+    -- 直近の 1 往復のうち user を取り除き、編集内容で置き換える。
+    if #state.messages > 0 and state.messages[#state.messages].role == "user" then
+      table.remove(state.messages)
+    end
+    table.insert(state.prompt_history, text)
+    display_prompt = text
+    state.last_prompt = text
+    local user_content
+    user_content, cmd_blocks = context.build_user_content(apply_stickies(text), state)
+    table.insert(state.messages, { role = "user", content = user_content })
+  else
+    -- 保存済みの user content をそのまま再送する。@cmd の再実行や @ の再展開はしない。
+    display_prompt = state.last_prompt or "(previous request)"
+  end
+
+  state.history_index = nil
+  state.workflow_edit_start = nil
+
+  local out = user_lines(display_prompt, cmd_blocks, edited and " (retry, edited)" or " (retry)")
+  table.insert(out, "**" .. model .. "**:")
+  table.insert(out, "")
+  output_append(out)
+
+  request_chat(opts, model)
+end
+
+-- 会話履歴を要約し、以降の通常チャットの system に引き継ぐ。
+function M.compact(opts, full_rest)
+  if state.job_id or state.workflow then return end
+  if not is_open() then return end
+
+  if ((full_rest or ""):gsub("^%s+", ""):gsub("%s+$", "")) ~= "" then
+    output_append({ "", "[ERROR] /compact takes no arguments", "" })
+    return
+  end
+  if not state.messages or #state.messages == 0 then
+    output_append({ "", "[ERROR] /compact: no conversation history", "" })
+    return
+  end
+
+  local n = #state.messages
+  local parts = {}
+  if state.summary and state.summary ~= "" then
+    table.insert(parts, "## これまでの会話の要約\n\n" .. state.summary)
+  end
+  for _, m in ipairs(state.messages) do
+    local label = m.role == "user" and "[user]" or "[assistant]"
+    local content = m.content
+    if type(content) ~= "string" then content = vim.json.encode(content) end
+    table.insert(parts, label .. "\n" .. content)
+  end
+  local transcript = table.concat(parts, "\n\n")
+
+  output_append({ "", "--- compact: summarizing " .. n .. " messages ---", "" })
+
   run_request(opts, {
-    model = model,
-    system = build_system(state.system),
-    messages = state.messages,
+    model = current_model(opts),
+    system = COMPACT_SYSTEM,
+    messages = { { role = "user", content = transcript } },
+    label_prefix = "compact: ",
   }, {
     on_done = function(text)
-      if #text > 0 then
-        table.insert(state.messages, { role = "assistant", content = text })
+      if not text or text:match("^%s*$") then
+        output_append({ "", "[ERROR] /compact: empty summary", "" })
+        vim.notify("/compact: empty summary", vim.log.levels.ERROR, { title = "ai-chat" })
+        return
       end
+      state.summary = text
+      state.last_prompt = nil
+      state.messages = {}
+      state.history_index = nil
+      output_append({ "", "--- compacted ---", "" })
     end,
   })
 end
@@ -625,6 +756,18 @@ function M.apply_all_blocks()
     diff.show_diff_for_block(b, state, next_one)
   end
   next_one()
+end
+
+-- gH: カーソル下の 1 ブロックの SEARCH/REPLACE ペアを 1 つずつ確認して適用する。
+function M.review_block_pairs_at_cursor()
+  if not (state.output_buf and state.output_win and vim.api.nvim_win_is_valid(state.output_win)) then return end
+  local row = vim.api.nvim_win_get_cursor(state.output_win)[1]
+  local block = diff.find_block_at_cursor(state.output_buf, row)
+  if not block then
+    vim.notify("No code block at cursor", vim.log.levels.WARN, { title = "ai-chat" })
+    return
+  end
+  diff.review_block_pairs(block, state, nil)
 end
 
 function M.yank_block_at_cursor()

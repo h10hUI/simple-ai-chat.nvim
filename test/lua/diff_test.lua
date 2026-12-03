@@ -88,4 +88,237 @@ return {
     }, "\n")
     eq(diff.validate_edit(text, function() return nil end), {})
   end,
+
+  ["scan_pairs: returns pairs and no errors for a clean block"] = function()
+    local pairs_list, errs = diff.scan_pairs({ body_lines = {
+      "<<<<<<< SEARCH", "a", "=======", "A", ">>>>>>> REPLACE",
+      "<<<<<<< SEARCH", "b", "=======", "B", ">>>>>>> REPLACE",
+    } })
+    eq(#pairs_list, 2)
+    eq(pairs_list[1].search, { "a" })
+    eq(pairs_list[2].replace, { "B" })
+    eq(errs, {})
+  end,
+
+  ["scan_pairs: reports structural errors"] = function()
+    local pairs_list, errs = diff.scan_pairs({ body_lines = {
+      "<<<<<<< SEARCH", "a", "=======", "A",
+    } })
+    eq(#pairs_list, 0)
+    eq(#errs, 1)
+  end,
+
+  ["review_block_pairs: structural error aborts before confirm and fallback"] = function()
+    local events = {}
+    diff.review_block_pairs(
+      { path = "unused.lua", body_lines = { "<<<<<<< SEARCH", "a", "=======", "A" } },
+      nil,
+      {
+        notify = function(msg, level) table.insert(events, { msg, level }) end,
+        show_diff = function() table.insert(events, { "show_diff" }) end,
+        confirm = function() table.insert(events, { "confirm" }) end,
+        apply = function() table.insert(events, { "apply" }) end,
+      }
+    )
+    eq(#events, 1)
+    assert(events[1][1]:find("ai-chat diff: ", 1, true))
+    eq(events[1][2], vim.log.levels.ERROR)
+  end,
+
+  ["review_block_pairs: block without markers falls back to show_diff"] = function()
+    local events = {}
+    diff.review_block_pairs(
+      { path = "unused.lua", body_lines = { "plain", "replacement" } },
+      nil,
+      {
+        notify = function() table.insert(events, { "notify" }) end,
+        show_diff = function() table.insert(events, { "show_diff" }) end,
+        confirm = function() table.insert(events, { "confirm" }) end,
+        apply = function() table.insert(events, { "apply" }) end,
+      }
+    )
+    eq(events, { { "show_diff" } })
+  end,
+
+  ["review_block_pairs: missing target notifies and does nothing else"] = function()
+    local events = {}
+    diff.review_block_pairs(
+      { body_lines = { "<<<<<<< SEARCH", "a", "=======", "A", ">>>>>>> REPLACE" } },
+      nil,
+      {
+        notify = function(msg, level) table.insert(events, { msg, level }) end,
+        show_diff = function() table.insert(events, { "show_diff" }) end,
+        confirm = function() table.insert(events, { "confirm" }) end,
+        apply = function() table.insert(events, { "apply" }) end,
+      }
+    )
+    eq(#events, 1)
+    eq(events[1][1], "No target file or buffer for diff")
+    eq(events[1][2], vim.log.levels.ERROR)
+  end,
+
+  ["review_block_pairs: adopt and reject then writes once"] = function()
+    local path = vim.fn.tempname()
+    vim.fn.writefile({ "a", "b", "c" }, path)
+    local applied, notices = {}, {}
+    local function confirm(_, _, index, cb)
+      cb(index == 1 and "adopt" or "reject")
+    end
+    diff.review_block_pairs(
+      { path = path, body_lines = {
+        "<<<<<<< SEARCH", "a", "=======", "A", ">>>>>>> REPLACE",
+        "<<<<<<< SEARCH", "b", "=======", "B", ">>>>>>> REPLACE",
+      } },
+      nil,
+      {
+        notify = function(msg, level) table.insert(notices, { msg, level }) end,
+        confirm = confirm,
+        apply = function(_, lines) table.insert(applied, lines) end,
+      }
+    )
+    for _ = 1, 15 do vim.wait(10) end
+    eq(#applied, 1)
+    eq(applied[1], { "A", "b", "c" })
+    eq(notices[#notices][1], "ai-chat: applied 1/2 pairs (1 rejected)")
+    os.remove(path)
+  end,
+
+  ["review_block_pairs: real apply writes adopted pairs and readback reflects them"] = function()
+    local path = vim.fn.tempname()
+    vim.fn.writefile({ "a", "b", "c" }, path)
+    local notices, applied_notices = {}, {}
+    local orig_notify = vim.notify
+    vim.notify = function(msg, level)
+      if msg:find("^Applied: ", 1) then table.insert(applied_notices, msg) end
+      table.insert(notices, { msg, level })
+    end
+    local ok, err = pcall(function()
+      diff.review_block_pairs(
+        { path = path, body_lines = {
+          "<<<<<<< SEARCH", "a", "=======", "A", ">>>>>>> REPLACE",
+          "<<<<<<< SEARCH", "b", "=======", "B", ">>>>>>> REPLACE",
+        } },
+        nil,
+        {
+          notify = function(msg, level) table.insert(notices, { msg, level }) end,
+          confirm = function(_, _, index, cb) cb(index == 1 and "adopt" or "reject") end,
+        }
+      )
+      for _ = 1, 15 do vim.wait(10) end
+    end)
+    vim.notify = orig_notify
+    if not ok then os.remove(path); error(err) end
+    eq(vim.fn.readfile(path), { "A", "b", "c" })
+    eq(#applied_notices, 1)
+    eq(notices[#notices][1], "ai-chat: applied 1/2 pairs (1 rejected)")
+    os.remove(path)
+  end,
+
+  ["review_block_pairs: adopt uses the reviewed buffer lines"] = function()
+    local path = vim.fn.tempname()
+    vim.fn.writefile({ "a" }, path)
+    local applied = {}
+    diff.review_block_pairs(
+      { path = path, body_lines = {
+        "<<<<<<< SEARCH", "a", "=======", "A", ">>>>>>> REPLACE",
+      } },
+      nil,
+      {
+        notify = function() end,
+        confirm = function(_, _, _, cb) cb("adopt", { "edited", "A" }) end,
+        apply = function(_, lines) table.insert(applied, lines) end,
+      }
+    )
+    for _ = 1, 15 do vim.wait(10) end
+    eq(applied, { { "edited", "A" } })
+    os.remove(path)
+  end,
+
+  ["review_block_pairs: SEARCH not found rejects and continues"] = function()
+    local path = vim.fn.tempname()
+    vim.fn.writefile({ "a" }, path)
+    local applied, notices = {}, {}
+    diff.review_block_pairs(
+      { path = path, body_lines = {
+        "<<<<<<< SEARCH", "zzz", "=======", "Z", ">>>>>>> REPLACE",
+        "<<<<<<< SEARCH", "a", "=======", "C", ">>>>>>> REPLACE",
+      } },
+      nil,
+      {
+        notify = function(msg, level) table.insert(notices, { msg, level }) end,
+        confirm = function(_, _, _, cb) cb("adopt") end,
+        apply = function(_, lines) table.insert(applied, lines) end,
+      }
+    )
+    for _ = 1, 15 do vim.wait(10) end
+    eq(#applied, 1)
+    eq(applied[1], { "C" })
+    eq(notices[1][1], "ai-chat diff: SEARCH block #1 not found in target")
+    eq(notices[1][2], vim.log.levels.ERROR)
+    eq(notices[#notices][1], "ai-chat: applied 1/2 pairs (1 rejected)")
+    os.remove(path)
+  end,
+
+  ["review_block_pairs: reject-all writes nothing"] = function()
+    local path = vim.fn.tempname()
+    vim.fn.writefile({ "a" }, path)
+    local applied, notices = {}, {}
+    diff.review_block_pairs(
+      { path = path, body_lines = { "<<<<<<< SEARCH", "a", "=======", "A", ">>>>>>> REPLACE" } },
+      nil,
+      {
+        notify = function(msg) table.insert(notices, msg) end,
+        confirm = function(_, _, _, cb) cb("reject") end,
+        apply = function() table.insert(applied, true) end,
+      }
+    )
+    for _ = 1, 15 do vim.wait(10) end
+    eq(applied, {})
+    eq(notices, { "ai-chat: no pairs applied" })
+    os.remove(path)
+  end,
+
+  ["review_block_pairs: abort writes nothing and notifies nothing"] = function()
+    local path = vim.fn.tempname()
+    vim.fn.writefile({ "a", "b" }, path)
+    local applied, notices = {}, {}
+    diff.review_block_pairs(
+      { path = path, body_lines = {
+        "<<<<<<< SEARCH", "a", "=======", "A", ">>>>>>> REPLACE",
+        "<<<<<<< SEARCH", "b", "=======", "B", ">>>>>>> REPLACE",
+      } },
+      nil,
+      {
+        notify = function(msg) table.insert(notices, msg) end,
+        confirm = function(_, _, _, cb) cb("abort") end,
+        apply = function() table.insert(applied, true) end,
+      }
+    )
+    for _ = 1, 15 do vim.wait(10) end
+    eq(applied, {})
+    eq(notices, {})
+    os.remove(path)
+  end,
+
+  ["review_block_pairs: closing the default review tab aborts"] = function()
+    local path = vim.fn.tempname()
+    vim.fn.writefile({ "a" }, path)
+    local applied, notices = {}, {}
+    local before_tabs = vim.fn.tabpagenr("$")
+    diff.review_block_pairs(
+      { path = path, body_lines = { "<<<<<<< SEARCH", "a", "=======", "A", ">>>>>>> REPLACE" } },
+      nil,
+      {
+        notify = function(msg) table.insert(notices, msg) end,
+        apply = function() table.insert(applied, true) end,
+      }
+    )
+    eq(vim.fn.tabpagenr("$"), before_tabs + 1)
+    pcall(vim.cmd, "tabclose!")
+    for _ = 1, 15 do vim.wait(10) end
+    eq(vim.fn.tabpagenr("$"), before_tabs)
+    eq(applied, {})
+    eq(notices, {})
+    os.remove(path)
+  end,
 }

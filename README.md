@@ -11,11 +11,15 @@ plugin dependencies.
 - Two-pane chat window (output + input) with streaming responses
 - Context tokens for injecting code into prompts: `@buf`, `@bufs`, `@sel`, `@file:<path>`, `@diag`, `` @cmd:`<command>` ``
 - Sticky context pinned across the session (shown in the input pane's winbar)
-- Slash commands: `/clear`, `/quit`, `/pin`, `/unpin`, `/model`, `/system`, `/workflow`
+- Slash commands: `/clear`, `/quit`, `/pin`, `/unpin`, `/model`, `/system`, `/retry`, `/compact`, `/workflow`
 - `/model` with no arguments shows the current model (session override or configured default)
+- `/retry` regenerates the last request without duplicating history; `/retry <text>` replaces the prompt
+- `/compact` summarizes the conversation and carries the summary into later requests
 - Workflows: run a plan → implement → review → fix loop with multiple personas
   (`/workflow`), with transitions decided by the plugin, not the AI
 - Diff-and-apply for AI-generated code blocks, with SEARCH/REPLACE patch format
+- Per-pair diff review with `gH` (adopt/reject each SEARCH/REPLACE pair)
+- Completion in the input pane via `<C-x><C-o>` (`/` commands, `@` tokens, `@file:` paths)
 - LSP diagnostics integration (Neovim builtin LSP + coc.nvim)
 - Per-model provider routing: switch between Claude and Anthropic-compatible
   endpoints (e.g. DeepSeek) with `/model`
@@ -133,6 +137,7 @@ User commands: `:AiChatOpen`, `:AiChatClose`, `:AiChatToggle`.
 | `gp` | Pin the `@token` under cursor to sticky context |
 | `ga` | Apply diff for code block at cursor |
 | `gA` | Apply all code blocks sequentially |
+| `gH` | Review each SEARCH/REPLACE pair at cursor (adopt `<CR>` / reject `q`) |
 | `gy` | Yank code block at cursor |
 | `]]` / `[[` | Jump to next/previous code block |
 
@@ -146,6 +151,14 @@ User commands: `:AiChatOpen`, `:AiChatClose`, `:AiChatToggle`.
 | `<Esc>` | normal | Focus output pane |
 | `<C-j>` | normal | Focus output pane |
 | `<Up>` / `<Down>` | normal | Prompt history |
+| `<C-x><C-o>` | insert | Complete `/` commands, `@` tokens, and `@file:` paths |
+
+Completion is provided only through the input buffer's `omnifunc`; there is no
+extra keymap and no automatic popup. At the start of the first line, `/` offers
+the slash command names. At a token boundary, `@` offers `@buf`, `@bufs`,
+`@sel`, `@diag`, `@file:`, and `@cmd:`. After `@file:` it completes file paths
+from the current directory. See
+[doc/input-completion-spec.md](doc/input-completion-spec.md).
 
 ### Context tokens
 
@@ -195,13 +208,30 @@ Type these in the input pane:
 
 | Command | Action |
 | --- | --- |
-| `/clear` | Clear conversation history (output pane keeps its log) |
+| `/clear` | Clear conversation history and summary (output pane keeps its log) |
 | `/quit` | Close chat |
 | `/pin <tokens...>` | Add tokens to sticky context |
 | `/unpin [tokens...]` | Remove (or clear all if no args) |
 | `/model [name]` | Switch model for the session (no arguments: show the current model) |
 | `/system <text>` | Append additional system prompt for the session |
+| `/retry [text]` | Regenerate the last request; with `text`, replace the last prompt |
+| `/compact` | Summarize the conversation and continue with that summary |
 | `/workflow [name] <task>` | Run a workflow (see below). Without arguments, list workflows |
+
+`/retry` re-sends the stored user message without duplicating it in the
+history; the previous assistant reply is replaced. `/retry <text>` trims `text`
+and sends it through the normal path (sticky context and `@` expansion run
+again), replacing the last user message. If there is no previous request, it
+prints `[ERROR] /retry: no previous request`. While a request or workflow is
+running, `/retry` is ignored like any other send.
+
+`/compact` asks the model to summarize the current conversation with a
+dedicated system prompt. On success it stores the summary, clears the
+conversation history, and later normal-chat / `/retry` requests include it as
+`## これまでの会話の要約`. Workflow steps never receive the summary. An empty
+summary, extra arguments, or an empty history produce an error. `/clear` drops
+the summary too. See [doc/retry-spec.md](doc/retry-spec.md) and
+[doc/compact-spec.md](doc/compact-spec.md).
 
 ### Workflows
 
@@ -280,6 +310,16 @@ jump between hunks inside the diff tab as well.
 If the code block targets a path that does not exist, the file (and its
 parent directories) is created on apply.
 
+With `gH` on a block that contains multiple SEARCH/REPLACE pairs, each pair is
+shown in its own vimdiff tab in order. Press `<CR>` to adopt the pair or `q` to
+reject it; `]]` / `[[` move between hunks. A pair whose SEARCH text is not
+found is rejected and the review continues. Structural marker errors abort
+before any tab opens. Nothing is written until all pairs are decided, and the
+file is written once only if at least one pair was adopted. Closing a tab by
+any means other than `<CR>` / `q` aborts without writing. `ga` / `gA` are
+unchanged. Blocks without SEARCH/REPLACE markers fall back to the `ga`
+whole-file diff. See [doc/hunk-apply-spec.md](doc/hunk-apply-spec.md).
+
 ### CLAUDE.md auto-loading
 
 On each send, the following are appended to the system prompt (before any
@@ -305,6 +345,7 @@ Neovim (Lua)
   ├── Context expansion    (lua/ai-chat/context.lua)
   ├── CLAUDE.md loading    (lua/ai-chat/claude_md.lua)
   ├── Slash commands       (lua/ai-chat/commands.lua)
+  ├── Completion           (lua/ai-chat/completion.lua)
   ├── Workflows            (lua/ai-chat/workflow.lua)
   ├── Diff & apply         (lua/ai-chat/diff.lua)
   └── jobstart() → Deno    (lua/ai-chat/job.lua)
@@ -321,8 +362,12 @@ All conversation state lives in Lua.
 See [doc/spec.md](doc/spec.md) for the full specification,
 [doc/deepseek-provider-spec.md](doc/deepseek-provider-spec.md) for the provider
 routing design, [doc/cmd-context-spec.md](doc/cmd-context-spec.md) for the
-`@cmd` context token, and [doc/workflow-spec.md](doc/workflow-spec.md) for
-workflows.
+`@cmd` context token, [doc/workflow-spec.md](doc/workflow-spec.md) for
+workflows, [doc/retry-spec.md](doc/retry-spec.md) for `/retry`,
+[doc/compact-spec.md](doc/compact-spec.md) for `/compact`,
+[doc/hunk-apply-spec.md](doc/hunk-apply-spec.md) for `gH`, and
+[doc/input-completion-spec.md](doc/input-completion-spec.md) for input
+completion.
 
 ## License
 
