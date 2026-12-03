@@ -239,43 +239,249 @@ function M.parse_args(full_rest, map)
   return "default", text
 end
 
+-- 経過秒数を MM:SS にする。
+function M.format_elapsed(seconds)
+  local s = math.max(0, math.floor(seconds or 0))
+  return ("%02d:%02d"):format(math.floor(s / 60), s % 60)
+end
+
+-- HUD / サマリ用の usage 表記。既存の usage 行と同じ順序・省略規則にする。
+function M.format_usage(usage)
+  usage = usage or {}
+  local parts = { "input=" .. (usage.input or 0) }
+  if usage.cached_read and usage.cached_read > 0 then
+    table.insert(parts, "cached_read=" .. usage.cached_read)
+  end
+  if usage.cached_write and usage.cached_write > 0 then
+    table.insert(parts, "cached_write=" .. usage.cached_write)
+  end
+  table.insert(parts, "output=" .. (usage.output or 0))
+  return table.concat(parts, " ")
+end
+
+-- 開始時に出す step チェーン。rules はマーカーと遷移先を併記する。
+function M.step_chain(def)
+  local parts = {}
+  for _, step in ipairs(def.steps) do
+    local label = step.name
+    if step.rules and #step.rules > 0 then
+      local rules = {}
+      for _, rule in ipairs(step.rules) do
+        table.insert(rules, rule.marker .. "→" .. rule.next)
+      end
+      label = label .. " (" .. table.concat(rules, " / ") .. ")"
+    elseif step.next then
+      label = label .. " (→" .. step.next .. ")"
+    end
+    table.insert(parts, label)
+  end
+  return table.concat(parts, " → ")
+end
+
+-- HUD スナップショットを出力 winbar 用の 1 行にする。
+function M.hud_text(hud)
+  if not hud then return "" end
+  if hud.status == "live" then
+    return ("▶ %s · %s · %d/%d · %s · usage %s"):format(
+      hud.name,
+      hud.step or "-",
+      hud.count,
+      hud.limit,
+      M.format_elapsed(hud.elapsed),
+      M.format_usage(hud.usage)
+    )
+  elseif hud.status == "complete" then
+    return ("✓ COMPLETE · %d steps · %s"):format(hud.count, M.format_elapsed(hud.elapsed))
+  elseif hud.status == "abort" then
+    return ("✗ ABORT (%s)"):format(hud.reason or "")
+  end
+  return ""
+end
+
+local function last_rule_text(last_rules)
+  if not last_rules then return "last rule: (none)" end
+  if not last_rules.marker then
+    return ("last rule: %s (no marker)"):format(last_rules.step)
+  end
+  return ("last rule: %s [%s] → %s"):format(last_rules.step, last_rules.marker, last_rules.target)
+end
+
+-- 終了サマリ。COMPLETE / ABORT を同じ関数・同じ info から作る。
+function M.summary_lines(info)
+  local count = info.count or 0
+  local lines = { "", ("--- workflow: %s (%d steps) ---"):format(info.result, count) }
+  if info.result == "ABORT" then
+    table.insert(lines, info.reason or "")
+  else
+    table.insert(lines, "reason: (none)")
+  end
+  table.insert(lines, last_rule_text(info.last_rules))
+  table.insert(lines, ("elapsed: %s / usage: %s"):format(
+    M.format_elapsed(info.elapsed), M.format_usage(info.usage)))
+  local candidates = info.candidates or { count = 0, files = {} }
+  local files = (#candidates.files > 0) and table.concat(candidates.files, ", ") or "(none)"
+  table.insert(lines, ("適用候補: %d ブロック / 対象ファイル: %s"):format(candidates.count, files))
+  if candidates.count >= 1 then
+    table.insert(lines, "gA で適用候補を確認できます（自動適用はしません）。")
+  else
+    table.insert(lines, "gA で確認できる変更ブロックはありません。")
+  end
+  table.insert(lines, "")
+  return lines
+end
+
+-- ABORT の内部理由。復帰位置の決定にだけ使う。
+function M.abort_kind(step, marker)
+  if not step.rules or #step.rules == 0 then return "abortRequested" end
+  if not marker then return "markerMissing" end
+  for _, rule in ipairs(step.rules) do
+    if rule.marker == marker then
+      if rule.next == "ABORT" then return "abortRequested" end
+      return nil
+    end
+  end
+  return "markerMissing"
+end
+
 -- workflow の実行ループ。
 -- env:
 --   model_for(step)                  step で使うモデル名
---   request(step, user_text, cb)     1 回のリクエスト。cb = { on_complete(text), on_error(msg) }
+--   request(step, user_text, cb)     1 回のリクエスト。cb = { on_complete(text), on_error(msg), on_usage(usage) }
 --   print(lines)                     出力ペインへの追記
 --   mark_edit_start()                gA の対象範囲の起点を記録
 --   check_edit(text)                 edits step の出力の機械検査。問題の説明のリストを返す（任意）
 --   is_cancelled()                   ユーザーが中断したか
+--   hud(snapshot)                    HUD スナップショットの通知（任意）
+--   finish(info)                     終了通知（任意）
+--   candidates()                     適用候補（任意）
+--   now()                            現在時刻（任意。既定 os.time）
 --   on_end()                         終了通知（任意）
-function M.run(def, name, task, env)
-  local max_steps = def.max_steps or 10
-  local vars = { task = task, previous_response = "", last_edit = "", edit_check = "", iteration = 0 }
-  local count = 0
-  local finished = false
+-- opts（復帰用、任意）:
+--   start_index, is_retry, count, max_steps, vars, elapsed_base, usage_base
+function M.run(def, name, task, env, opts)
+  opts = opts or {}
+  local max_steps = opts.max_steps or def.max_steps or 10
+  local now = env.now or os.time
+  local started_at = now() - (opts.elapsed_base or 0)
 
-  local function finish(result, reason)
+  local vars = {
+    task = task,
+    previous_response = "",
+    last_edit = "",
+    edit_check = "",
+    iteration = 0,
+  }
+  if opts.vars then
+    for k, v in pairs(opts.vars) do vars[k] = v end
+    vars.task = task
+  end
+  local count = opts.count or 0
+  local usage = { input = 0, output = 0, cached_read = 0, cached_write = 0 }
+  if opts.usage_base then
+    for k, v in pairs(opts.usage_base) do usage[k] = v end
+  end
+
+  local finished = false
+  local current_step, current_index, current_vars_before
+  local last_rules
+
+  local function snapshot(status)
+    return {
+      status = status,
+      name = name,
+      step = current_step and current_step.name or nil,
+      count = count,
+      limit = max_steps,
+      elapsed = math.max(0, now() - started_at),
+      usage = vim.deepcopy(usage),
+    }
+  end
+
+  local function emit_hud(status)
+    if env.hud then env.hud(snapshot(status)) end
+  end
+
+  local function finish(result, reason, kind)
     if finished then return end
     finished = true
-    local lines = { "", ("--- workflow: %s (%d steps) ---"):format(result, count) }
-    if reason then table.insert(lines, reason) end
-    table.insert(lines, "")
-    env.print(lines)
+    local candidates = env.candidates and env.candidates() or { count = 0, files = {}, blocks = {} }
+    local elapsed = math.max(0, now() - started_at)
+    local hud = {
+      status = result == "COMPLETE" and "complete" or "abort",
+      name = name,
+      step = current_step and current_step.name or nil,
+      count = count,
+      limit = max_steps,
+      elapsed = elapsed,
+      usage = vim.deepcopy(usage),
+      reason = reason,
+    }
+    local info = {
+      result = result,
+      reason = reason,
+      reason_kind = kind,
+      name = name,
+      def = def,
+      task = task,
+      count = count,
+      max_steps = max_steps,
+      elapsed = elapsed,
+      usage = vim.deepcopy(usage),
+      last_rules = last_rules,
+      candidates = candidates,
+      hud = hud,
+    }
+    if result == "ABORT" and current_index and def.steps[current_index] then
+      info.resume = {
+        name = name,
+        def = def,
+        task = task,
+        index = current_index,
+        count = count,
+        max_steps = max_steps,
+        reason_kind = kind,
+        vars = vim.deepcopy(current_vars_before or vars),
+      }
+    end
+    env.print(M.summary_lines(info))
+    if env.finish then env.finish(info) end
     if env.on_end then env.on_end() end
   end
 
   local run_step
-  run_step = function(step)
-    if count >= max_steps then
-      return finish("ABORT", ("max_steps (%d) reached"):format(max_steps))
+  run_step = function(step, index, is_retry)
+    current_step = step
+    current_index = index
+    current_vars_before = {
+      task = vars.task,
+      previous_response = vars.previous_response,
+      last_edit = vars.last_edit,
+      edit_check = vars.edit_check,
+      iteration = vars.iteration,
+    }
+    if not is_retry then
+      if count >= max_steps then
+        return finish("ABORT", ("max_steps (%d) reached"):format(max_steps), "maxSteps")
+      end
+      count = count + 1
     end
-    count = count + 1
     vars.iteration = count
-    env.print({ "", ("### [%d/%d] %s (%s)"):format(count, max_steps, step.name, env.model_for(step)), "" })
+    local heading = ("### [%d/%d] %s (%s)"):format(count, max_steps, step.name, env.model_for(step))
+    if is_retry then heading = heading .. " (再開)" end
+    env.print({ "", heading, "" })
+    emit_hud("live")
     if step.edits then env.mark_edit_start() end
 
     local handled = false
     env.request(step, M.build_instruction(step, vars), {
+      on_usage = function(u)
+        if type(u) ~= "table" then return end
+        usage.input = usage.input + (u.input_tokens or 0)
+        usage.output = usage.output + (u.output_tokens or 0)
+        usage.cached_read = usage.cached_read + (u.cache_read_input_tokens or 0)
+        usage.cached_write = usage.cached_write + (u.cache_creation_input_tokens or 0)
+        emit_hud("live")
+      end,
       on_complete = function(text)
         if handled then return end
         handled = true
@@ -291,29 +497,42 @@ function M.run(def, name, task, env)
           end
         end
         local target, reason = M.next_step(def, step, marker)
+        if step.rules then
+          last_rules = { step = step.name, marker = marker, target = target }
+        end
         if target == "COMPLETE" then
           finish("COMPLETE")
         elseif target == "ABORT" then
-          finish("ABORT", reason)
+          finish("ABORT", reason, M.abort_kind(step, marker))
         else
-          local _, next_step = M.find_step(def, target)
-          run_step(next_step)
+          local next_index, next_step = M.find_step(def, target)
+          run_step(next_step, next_index, false)
         end
       end,
       on_error = function(msg)
         if handled then return end
         handled = true
         if env.is_cancelled() then
-          finish("ABORT", "stopped by user")
+          finish("ABORT", "stopped by user", "userStop")
         else
-          finish("ABORT", "error: " .. msg)
+          finish("ABORT", "error: " .. msg, "apiError")
         end
       end,
     })
   end
 
-  env.print({ "", ("--- workflow: %s ---"):format(name) })
-  run_step(def.steps[1])
+  local start_index = opts.start_index or 1
+  local first = def.steps[start_index]
+  if not first then
+    finish("ABORT", "invalid resume position", "abortRequested")
+    return
+  end
+  if opts.start_index then
+    env.print({ "", ("--- workflow: %s (resume) ---"):format(name) })
+  else
+    env.print({ "", ("--- workflow: %s ---"):format(name), M.step_chain(def) })
+  end
+  run_step(first, start_index, opts.is_retry == true)
 end
 
 return M

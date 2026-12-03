@@ -2,6 +2,7 @@ local eq = require("helper").eq
 local job = require("ai-chat.job")
 local chat = require("ai-chat.chat")
 local claude_md = require("ai-chat.claude_md")
+local diff = require("ai-chat.diff")
 
 -- job.start を同期スタブに差し替え、送信 payload とコールバックを観測する。
 -- 実プロセスは起動しない。
@@ -86,6 +87,90 @@ end
 local function last_payload()
   return calls[#calls].req.payload
 end
+
+local function find_win(ft)
+  for _, win in ipairs(vim.api.nvim_list_wins()) do
+    if vim.api.nvim_win_is_valid(win) and vim.bo[vim.api.nvim_win_get_buf(win)].filetype == ft then
+      return win
+    end
+  end
+end
+
+local function winbar(win)
+  return vim.wo[win].winbar
+end
+
+-- 1 つのフィールドを差し替え、テスト本体が失敗しても必ず戻す。
+local function with_stub(tbl, key, impl, fn)
+  local orig = tbl[key]
+  tbl[key] = impl
+  local ok, err = pcall(fn)
+  tbl[key] = orig
+  if not ok then error(err) end
+end
+
+-- usage を 1 回分先に流してから完了させる（実プロセスの stderr → exit の順に合わせる）。
+local function deliver_with_usage(text, usage)
+  assert(pending, "no pending request")
+  local rec = pending
+  pending = nil
+  if usage then rec.req.on_usage(vim.json.encode(usage)) end
+  if text and #text > 0 then rec.req.on_text(text) end
+  rec.req.on_done()
+  rec.req.on_exit(0)
+  flush()
+  return rec
+end
+
+local function workflow_opts(defs)
+  return vim.tbl_extend("force", OPTS, { workflows = defs })
+end
+
+local function block_text(path, search, replace)
+  return "```lua:" .. path .. "\n<<<<<<< SEARCH\n" .. search
+    .. "\n=======\n" .. replace .. "\n>>>>>>> REPLACE\n```\n"
+end
+
+local W_COMPLETE = {
+  steps = {
+    { name = "a", persona = "p", instruction = "A {task}" },
+    { name = "b", persona = "p", instruction = "B {previous_response}", rules = {
+      { marker = "APPROVE", next = "COMPLETE" },
+    } },
+  },
+}
+
+local W_RULES = {
+  steps = {
+    { name = "only", persona = "p", instruction = "do {task}", rules = {
+      { marker = "APPROVE", next = "COMPLETE" },
+    } },
+  },
+}
+
+local W_OTHER = {
+  steps = {
+    { name = "other", persona = "p", instruction = "OTHER {task}", rules = {
+      { marker = "OK", next = "COMPLETE" },
+    } },
+  },
+}
+
+local W_EDIT = {
+  steps = {
+    { name = "only", persona = "p", instruction = "do {task}", edits = true },
+  },
+}
+
+local W_MAX = {
+  max_steps = 1,
+  steps = {
+    { name = "a", persona = "p", instruction = "A {task}" },
+    { name = "b", persona = "p", instruction = "B {previous_response}", rules = {
+      { marker = "APPROVE", next = "COMPLETE" },
+    } },
+  },
+}
 
 return {
   ["input buffer pins <C-x><C-o> over a global insert mapping"] = function()
@@ -358,5 +443,419 @@ return {
     if not ok then error(err) end
     eq(messages[1][1], "No code block at cursor")
     eq(messages[1][2], vim.log.levels.WARN)
+  end,
+
+  ["HUD: live winbar follows the step, then holds the COMPLETE result"] = function()
+    open()
+    local outwin = find_win("ai-chat")
+    chat.run_workflow(workflow_opts({ w = W_COMPLETE }), "w go")
+    assert(winbar(outwin):find("▶ w · a · 1/10 · ", 1, true), winbar(outwin))
+    deliver("A-out")
+    eq(#calls, 2)
+    assert(winbar(outwin):find("▶ w · b · 2/10 · ", 1, true), winbar(outwin))
+    deliver("ok\n[APPROVE]")
+    assert(winbar(outwin):find("✓ COMPLETE · 2 steps · 00:", 1, true), winbar(outwin))
+  end,
+
+  ["HUD: output winbar is independent from the input winbar"] = function()
+    open()
+    local inwin = find_win("ai-chat-input")
+    local outwin = find_win("ai-chat")
+    chat.pin("@buf")
+    assert(winbar(inwin):find("@buf", 1, true), "input winbar should show stickies")
+    chat.run_workflow(workflow_opts({ w = W_COMPLETE }), "w go")
+    deliver("A-out")
+    deliver("ok\n[APPROVE]")
+    assert(winbar(outwin):find("✓ COMPLETE", 1, true), winbar(outwin))
+    assert(winbar(inwin):find("@buf", 1, true), "input winbar must not be overwritten")
+  end,
+
+  ["HUD: the step chain is printed at start"] = function()
+    open()
+    chat.run_workflow(workflow_opts({ w = W_COMPLETE }), "w go")
+    assert(out_text():find("a → b (APPROVE→COMPLETE)", 1, true))
+    deliver("A-out")
+    deliver("ok\n[APPROVE]")
+  end,
+
+  ["HUD: hidden output pane gets the held HUD back on re-display"] = function()
+    open()
+    chat.run_workflow(workflow_opts({ w = W_COMPLETE }), "w go")
+    deliver("A-out")
+    deliver("ok\n[APPROVE]")
+    local outbuf = find_buf("ai-chat")
+    local outwin = find_win("ai-chat")
+    local expected = winbar(outwin)
+    assert(expected:find("✓ COMPLETE", 1, true), expected)
+
+    vim.api.nvim_win_close(outwin, true)
+    vim.cmd("sbuffer " .. outbuf)
+    flush()
+    local newwin
+    for _, win in ipairs(vim.api.nvim_list_wins()) do
+      if vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_buf(win) == outbuf then
+        newwin = win
+      end
+    end
+    assert(newwin, "output buffer was not re-displayed")
+    eq(winbar(newwin), expected)
+    pcall(vim.api.nvim_win_close, newwin, true)
+  end,
+
+  ["HUD: retained through a normal send and cleared by /clear"] = function()
+    open()
+    chat.run_workflow(workflow_opts({ w = W_COMPLETE }), "w go")
+    deliver("A-out")
+    deliver("ok\n[APPROVE]")
+    local outwin = find_win("ai-chat")
+    local held = winbar(outwin)
+    assert(held:find("✓ COMPLETE", 1, true), held)
+
+    send("hello")
+    deliver("hi")
+    eq(winbar(find_win("ai-chat")), held)
+
+    send("/clear")
+    eq(winbar(find_win("ai-chat")), "")
+  end,
+
+  ["summary: COMPLETE with zero candidates says so and opens no diff"] = function()
+    open()
+    local shown = {}
+    with_stub(diff, "show_diff_for_block", function(block) table.insert(shown, block) end, function()
+      chat.run_workflow(workflow_opts({ w = W_COMPLETE }), "w go")
+      deliver("A-out")
+      deliver("ok\n[APPROVE]")
+    end)
+    assert(out_text():find("--- workflow: COMPLETE (2 steps) ---", 1, true))
+    assert(out_text():find("gA で確認できる変更ブロックはありません。", 1, true))
+    eq(#shown, 0)
+  end,
+
+  ["summary: a stale block from normal chat is not a candidate without an edits step"] = function()
+    open()
+    send("hi")
+    deliver(block_text("lua/old.lua", "old", "new"))
+    local shown = {}
+    with_stub(diff, "show_diff_for_block", function(block) table.insert(shown, block) end, function()
+      chat.run_workflow(workflow_opts({ w = W_COMPLETE }), "w go")
+      deliver("A-out")
+      deliver("ok\n[APPROVE]")
+    end)
+    assert(out_text():find("適用候補: 0 ブロック", 1, true), out_text())
+    assert(out_text():find("gA で確認できる変更ブロックはありません。", 1, true))
+    eq(#shown, 0)
+  end,
+
+  ["summary: an abort before any edits step has no candidates"] = function()
+    open()
+    send("hi")
+    deliver(block_text("lua/old.lua", "old", "new"))
+    local shown = {}
+    with_stub(diff, "show_diff_for_block", function(block) table.insert(shown, block) end, function()
+      chat.run_workflow(workflow_opts({ r = W_RULES }), "r go")
+      deliver("bad")
+    end)
+    assert(out_text():find("適用候補: 0 ブロック", 1, true), out_text())
+    eq(#shown, 0)
+  end,
+
+  ["summary: a stale block stays out of candidates after a send and resume"] = function()
+    open()
+    local opts2 = workflow_opts({ r = W_RULES })
+    send("hi")
+    deliver(block_text("lua/old.lua", "old", "new"))
+    local shown = {}
+    with_stub(diff, "show_diff_for_block", function(block) table.insert(shown, block) end, function()
+      chat.run_workflow(opts2, "r go")
+      deliver("bad")
+      send("hello again")
+      deliver("hi again")
+      chat.resume_workflow(opts2)
+      deliver("ok\n[APPROVE]")
+    end)
+    assert(out_text():find("適用候補: 0 ブロック", 1, true), out_text())
+    eq(#shown, 0)
+  end,
+
+  ["summary: an edits step still yields its own block after a stale one"] = function()
+    open()
+    send("hi")
+    deliver(block_text("lua/old.lua", "old", "new"))
+    local shown = {}
+    with_stub(diff, "show_diff_for_block", function(block) table.insert(shown, block) end, function()
+      chat.run_workflow(workflow_opts({ e = W_EDIT }), "e go")
+      deliver(block_text("lua/target.lua", "old", "new"))
+    end)
+    assert(out_text():find("適用候補: 1 ブロック", 1, true), out_text())
+    eq(#shown, 1)
+    eq(shown[1].path, "lua/target.lua")
+  end,
+
+  ["auto diff: opens the gA queue when finishing in a chat pane"] = function()
+    open()
+    local shown = {}
+    with_stub(diff, "show_diff_for_block", function(block) table.insert(shown, block) end, function()
+      chat.run_workflow(workflow_opts({ e = W_EDIT }), "e go")
+      deliver(block_text("lua/target.lua", "old", "new"))
+    end)
+    eq(#shown, 1)
+    eq(shown[1].path, "lua/target.lua")
+  end,
+
+  ["auto diff: outside the chat panes it only notifies and mentions gA"] = function()
+    open()
+    local shown, notified = {}, {}
+    with_stub(diff, "show_diff_for_block", function(block) table.insert(shown, block) end, function()
+      with_stub(vim, "notify", function(msg) table.insert(notified, tostring(msg)) end, function()
+        chat.run_workflow(workflow_opts({ e = W_EDIT }), "e go")
+        vim.cmd("vnew")
+        local other = vim.api.nvim_get_current_win()
+        deliver(block_text("lua/target.lua", "old", "new"))
+        pcall(vim.api.nvim_win_close, other, true)
+      end)
+    end)
+    eq(#shown, 0)
+    local mentions = false
+    for _, msg in ipairs(notified) do
+      if msg:find("Use gA", 1, true) then mentions = true end
+    end
+    assert(mentions, "notify should point at gA")
+  end,
+
+  ["resume: R is buffer-local to the output buffer"] = function()
+    open()
+    local outbuf = find_buf("ai-chat")
+    local m = vim.api.nvim_buf_call(outbuf, function()
+      return vim.fn.maparg("R", "n", false, true)
+    end)
+    eq(m.buffer, 1)
+    eq(m.desc, "ai-chat: resume aborted workflow")
+    local other = vim.api.nvim_create_buf(false, true)
+    local m2 = vim.api.nvim_buf_call(other, function()
+      return vim.fn.maparg("R", "n", false, true)
+    end)
+    pcall(vim.api.nvim_buf_delete, other, { force = true })
+    eq(m2.buffer, nil)
+  end,
+
+  ["resume: with no held state it only notifies"] = function()
+    open()
+    local msgs = {}
+    with_stub(vim, "notify", function(msg) table.insert(msgs, tostring(msg)) end, function()
+      chat.resume_workflow(OPTS)
+    end)
+    eq(#calls, 0)
+    eq(msgs[1], "No aborted workflow to resume")
+  end,
+
+  ["resume: retries the failed step with (再開) and pre-failure instruction"] = function()
+    open()
+    chat.run_workflow(workflow_opts({ w = W_COMPLETE }), "w go")
+    deliver("A-out")
+    deliver("bad")
+    eq(#calls, 2)
+    chat.resume_workflow(workflow_opts({ w = W_COMPLETE }))
+    eq(#calls, 3)
+    assert(calls[3].req.payload.messages[1].content:find("B A-out", 1, true))
+    assert(out_text():find("(再開)", 1, true))
+    deliver("ok\n[APPROVE]")
+    assert(out_text():find("--- workflow: COMPLETE (2 steps) ---", 1, true))
+  end,
+
+  ["resume: does not re-expand context, re-read, or re-validate"] = function()
+    open()
+    local wf = require("ai-chat.workflow")
+    local ctx_mod = require("ai-chat.context")
+    local rc, vc, cc = 0, 0, 0
+    local orig_resolve, orig_validate = wf.resolve, wf.validate
+    local orig_build = ctx_mod.build_user_content
+    wf.resolve = function(o) rc = rc + 1; return orig_resolve(o) end
+    wf.validate = function(d) vc = vc + 1; return orig_validate(d) end
+    ctx_mod.build_user_content = function(...) cc = cc + 1; return orig_build(...) end
+    local opts2 = workflow_opts({ w = W_COMPLETE })
+    local ok, err = pcall(function()
+      chat.run_workflow(opts2, "w go")
+      deliver("A-out")
+      deliver("bad")
+      eq({ rc, vc, cc }, { 1, 1, 1 })
+      chat.resume_workflow(opts2)
+      eq({ rc, vc, cc }, { 1, 1, 1 })
+      deliver("ok\n[APPROVE]")
+    end)
+    wf.resolve, wf.validate = orig_resolve, orig_validate
+    ctx_mod.build_user_content = orig_build
+    if not ok then error(err) end
+  end,
+
+  ["resume: apiError and userStop retry the same step"] = function()
+    open()
+    local opts2 = workflow_opts({ r = W_RULES })
+
+    chat.run_workflow(opts2, "r go")
+    with_stub(vim, "notify", function() end, function()
+      local rec = pending
+      pending = nil
+      rec.req.on_error("boom")
+      flush()
+    end)
+    eq(#calls, 1)
+    chat.resume_workflow(opts2)
+    eq(#calls, 2)
+    assert(out_text():find("(再開)", 1, true))
+    deliver("ok\n[APPROVE]")
+
+    chat.run_workflow(opts2, "r go")
+    chat.stop_job()
+    local rec = pending
+    pending = nil
+    rec.req.on_error("x")
+    flush()
+    chat.resume_workflow(opts2)
+    eq(#calls, 4)
+    deliver("ok\n[APPROVE]")
+  end,
+
+  ["resume: max_steps asks for a new limit and runs the next step as new"] = function()
+    open()
+    local opts2 = workflow_opts({ m = W_MAX })
+    chat.run_workflow(opts2, "m go")
+    deliver("A-out")
+    eq(#calls, 1)
+
+    local inputs = {}
+    with_stub(vim.ui, "input", function(input_opts, cb)
+      table.insert(inputs, input_opts)
+      cb("5")
+    end, function()
+      chat.resume_workflow(opts2)
+    end)
+    eq(#inputs, 1)
+    eq(inputs[1].default, "11")
+    eq(#calls, 2)
+    assert(calls[2].req.payload.messages[1].content:find("B A-out", 1, true))
+    assert(out_text():find("### [2/5] b", 1, true))
+    assert(not out_text():find("(再開)", 1, true), "max_steps resume must not say (再開)")
+    deliver("ok\n[APPROVE]")
+    assert(out_text():find("--- workflow: COMPLETE (2 steps) ---", 1, true))
+  end,
+
+  ["resume: empty, cancelled, or invalid max steps keeps the abort state"] = function()
+    open()
+    local opts2 = workflow_opts({ m = W_MAX })
+    chat.run_workflow(opts2, "m go")
+    deliver("A-out")
+    eq(#calls, 1)
+
+    local answers = { "", nil, "abc", "0" }
+    for _, ans in ipairs(answers) do
+      with_stub(vim.ui, "input", function(_, cb) cb(ans) end, function()
+        with_stub(vim, "notify", function() end, function()
+          chat.resume_workflow(opts2)
+        end)
+      end)
+      eq(#calls, 1)
+    end
+
+    with_stub(vim.ui, "input", function(_, cb) cb("5") end, function()
+      chat.resume_workflow(opts2)
+    end)
+    eq(#calls, 2)
+    deliver("ok\n[APPROVE]")
+  end,
+
+  ["resume: a new completed workflow discards the old resume"] = function()
+    open()
+    local opts2 = workflow_opts({ r = W_RULES, w = W_COMPLETE })
+    chat.run_workflow(opts2, "r go")
+    deliver("bad")
+    chat.run_workflow(opts2, "w go")
+    deliver("A-out")
+    deliver("ok\n[APPROVE]")
+    eq(#calls, 3)
+
+    local msgs = {}
+    with_stub(vim, "notify", function(msg) table.insert(msgs, tostring(msg)) end, function()
+      chat.resume_workflow(opts2)
+    end)
+    eq(#calls, 3)
+    eq(msgs[1], "No aborted workflow to resume")
+  end,
+
+  ["resume: a later ABORT replaces the previous resume"] = function()
+    open()
+    local opts2 = workflow_opts({ r = W_RULES, o = W_OTHER })
+    chat.run_workflow(opts2, "r go")
+    deliver("bad")
+    chat.run_workflow(opts2, "o go2")
+    deliver("bad")
+    eq(#calls, 2)
+    chat.resume_workflow(opts2)
+    eq(#calls, 3)
+    assert(calls[3].req.payload.messages[1].content:find("OTHER go2", 1, true))
+    deliver("ok\n[OK]")
+  end,
+
+  ["resume: a normal send keeps it, /clear discards it"] = function()
+    open()
+    local opts2 = workflow_opts({ r = W_RULES })
+    chat.run_workflow(opts2, "r go")
+    deliver("bad")
+    send("hello")
+    deliver("hi")
+    chat.resume_workflow(opts2)
+    eq(#calls, 3)
+    deliver("ok\n[APPROVE]")
+
+    chat.run_workflow(opts2, "r go")
+    deliver("bad")
+    local before = #calls
+    send("/clear")
+    local msgs = {}
+    with_stub(vim, "notify", function(msg) table.insert(msgs, tostring(msg)) end, function()
+      chat.resume_workflow(opts2)
+    end)
+    eq(#calls, before)
+    eq(msgs[1], "No aborted workflow to resume")
+  end,
+
+  ["resume: closing the chat discards the resume state"] = function()
+    open()
+    chat.run_workflow(workflow_opts({ r = W_RULES }), "r go")
+    deliver("bad")
+    open()
+    local msgs = {}
+    with_stub(vim, "notify", function(msg) table.insert(msgs, tostring(msg)) end, function()
+      chat.resume_workflow(OPTS)
+    end)
+    eq(#calls, 0)
+    eq(msgs[1], "No aborted workflow to resume")
+  end,
+
+  ["resume: sends are rejected while it is running"] = function()
+    open()
+    local opts2 = workflow_opts({ r = W_RULES })
+    chat.run_workflow(opts2, "r go")
+    deliver("bad")
+    chat.resume_workflow(opts2)
+    local n = #calls
+    vim.api.nvim_buf_set_lines(input_buf(), 0, -1, false, { "x" })
+    chat.send(OPTS)
+    eq(#calls, n)
+    deliver("ok\n[APPROVE]")
+  end,
+
+  ["resume: usage accumulates across the abort into the final summary"] = function()
+    open()
+    local opts2 = workflow_opts({ u = W_RULES })
+    chat.run_workflow(opts2, "u go")
+    deliver_with_usage("bad", { input_tokens = 10, output_tokens = 2 })
+    local outwin = find_win("ai-chat")
+    assert(winbar(outwin):find("✗ ABORT", 1, true), winbar(outwin))
+
+    chat.resume_workflow(opts2)
+    assert(winbar(outwin):find("usage input=10 output=2", 1, true), winbar(outwin))
+    deliver_with_usage("ok\n[APPROVE]", { input_tokens = 5, output_tokens = 1 })
+    assert(out_text():find("usage: input=15 output=3", 1, true))
   end,
 }

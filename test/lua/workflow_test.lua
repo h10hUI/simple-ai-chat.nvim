@@ -22,9 +22,10 @@ local function def()
 end
 
 -- 応答を順に返す偽の env。requests に呼び出し内容を記録する。
+-- 応答は文字列、または { text=..., usage=..., error=... }。
 local function fake_env(responses, opts)
   opts = opts or {}
-  local env = { requests = {}, printed = {}, edit_marks = 0, ended = false }
+  local env = { requests = {}, printed = {}, edit_marks = 0, ended = false, huds = {}, finished = nil }
   local i = 0
   env.model_for = function() return "m" end
   env.request = function(step, text, cb)
@@ -34,7 +35,12 @@ local function fake_env(responses, opts)
     if r and r.error then
       cb.on_error(r.error)
     elseif r then
-      cb.on_complete(r)
+      if type(r) == "table" then
+        if r.usage then cb.on_usage(r.usage) end
+        cb.on_complete(r.text)
+      else
+        cb.on_complete(r)
+      end
     end
   end
   env.print = function(lines)
@@ -42,6 +48,10 @@ local function fake_env(responses, opts)
   end
   env.mark_edit_start = function() env.edit_marks = env.edit_marks + 1 end
   env.is_cancelled = function() return opts.cancelled or false end
+  env.hud = function(snapshot) table.insert(env.huds, vim.deepcopy(snapshot)) end
+  env.finish = function(info) env.finished = info end
+  env.candidates = function() return opts.candidates or { count = 0, files = {}, blocks = {} } end
+  env.now = function() return opts.now or 0 end
   env.on_end = function() env.ended = true end
   return env
 end
@@ -266,5 +276,189 @@ return {
       { "plan", "implement", "review" }
     )
     assert(has_line(env, "--- workflow: COMPLETE (3 steps) ---"))
+  end,
+
+  ["format_elapsed: MM:SS with floor and clamp"] = function()
+    eq(workflow.format_elapsed(0), "00:00")
+    eq(workflow.format_elapsed(65), "01:05")
+    eq(workflow.format_elapsed(3600), "60:00")
+    eq(workflow.format_elapsed(-5), "00:00")
+  end,
+
+  ["format_usage: same order and omission as the usage line"] = function()
+    eq(workflow.format_usage({ input = 10, output = 2 }), "input=10 output=2")
+    eq(
+      workflow.format_usage({ input = 10, output = 2, cached_read = 3, cached_write = 4 }),
+      "input=10 cached_read=3 cached_write=4 output=2"
+    )
+    eq(workflow.format_usage(nil), "input=0 output=0")
+  end,
+
+  ["step_chain: renders rules and explicit next"] = function()
+    eq(
+      workflow.step_chain(workflow.default),
+      "plan → implement → review (APPROVE→COMPLETE / REJECT→fix) → fix (→review)"
+    )
+  end,
+
+  ["hud_text: live, complete, abort, nil"] = function()
+    eq(workflow.hud_text(nil), "")
+    eq(
+      workflow.hud_text({
+        status = "live",
+        name = "w",
+        step = "s",
+        count = 1,
+        limit = 5,
+        elapsed = 65,
+        usage = { input = 10, output = 2 },
+      }),
+      "▶ w · s · 1/5 · 01:05 · usage input=10 output=2"
+    )
+    eq(workflow.hud_text({ status = "complete", count = 3, elapsed = 4 }), "✓ COMPLETE · 3 steps · 00:04")
+    eq(workflow.hud_text({ status = "abort", reason = "error: boom" }), "✗ ABORT (error: boom)")
+  end,
+
+  ["abort_kind: maps abort causes"] = function()
+    eq(workflow.abort_kind({}, nil), "abortRequested")
+    eq(workflow.abort_kind({ rules = { { marker = "A", next = "B" } } }, nil), "markerMissing")
+    eq(workflow.abort_kind({ rules = { { marker = "A", next = "ABORT" } } }, "A"), "abortRequested")
+    eq(workflow.abort_kind({ rules = { { marker = "A", next = "B" } } }, "Z"), "markerMissing")
+    eq(workflow.abort_kind({ rules = { { marker = "A", next = "B" } } }, "A"), nil)
+  end,
+
+  ["run: emits live HUD per step and final complete HUD"] = function()
+    local env = fake_env({ "plan-ish", "ok\n[APPROVE]" })
+    workflow.run(def(), "t", "TASK", env)
+    eq(#env.huds, 2)
+    eq(env.huds[1].status, "live")
+    eq(env.huds[1].step, "a")
+    eq(env.huds[1].count, 1)
+    eq(env.huds[2].step, "b")
+    eq(env.huds[2].count, 2)
+    eq(env.finished.result, "COMPLETE")
+    eq(env.finished.hud.status, "complete")
+    eq(env.finished.hud.count, 2)
+  end,
+
+  ["run: accumulates usage across steps and reports it in the summary"] = function()
+    local env = fake_env({
+      { text = "impl", usage = { input_tokens = 10, output_tokens = 2 } },
+      { text = "ok\n[APPROVE]", usage = { input_tokens = 5, output_tokens = 1 } },
+    })
+    workflow.run(def(), "t", "TASK", env)
+    eq(env.finished.usage, { input = 15, output = 3, cached_read = 0, cached_write = 0 })
+    assert(has_line(env, "elapsed: 00:00 / usage: input=15 output=3"))
+  end,
+
+  ["run: abort captures resume position and pre-failure vars"] = function()
+    local env = fake_env({ "impl", "bad text" })
+    workflow.run(def(), "t", "TASK", env)
+    local info = env.finished
+    eq(info.result, "ABORT")
+    eq(info.reason_kind, "markerMissing")
+    eq(info.hud.status, "abort")
+    eq(info.hud.reason, "no marker found in step 'b'")
+    eq(info.resume.index, 2)
+    eq(info.resume.count, 2)
+    eq(info.resume.vars.previous_response, "impl")
+    eq(info.last_rules.step, "b")
+    eq(info.last_rules.marker, nil)
+  end,
+
+  ["run: abort causes map to reason kinds"] = function()
+    local api = fake_env({ { error = "boom" } })
+    workflow.run(def(), "t", "TASK", api)
+    eq(api.finished.reason_kind, "apiError")
+    eq(api.finished.resume.index, 1)
+
+    local stopped = fake_env({ { error = "x" } }, { cancelled = true })
+    workflow.run(def(), "t", "TASK", stopped)
+    eq(stopped.finished.reason_kind, "userStop")
+
+    local unknown = fake_env({ "impl", "wat\n[NOPE]" })
+    workflow.run(def(), "t", "TASK", unknown)
+    eq(unknown.finished.reason_kind, "markerMissing")
+
+    local explicit = { steps = { { name = "a", persona = "p", instruction = "A", next = "ABORT" } } }
+    local req = fake_env({ "x" })
+    workflow.run(explicit, "t", "TASK", req)
+    eq(req.finished.reason_kind, "abortRequested")
+    eq(req.finished.resume.index, 1)
+  end,
+
+  ["run: summary shows last rule, candidates, and gA guidance"] = function()
+    local env = fake_env({ "impl", "ok\n[APPROVE]" }, {
+      candidates = { count = 2, files = { "a.lua", "b.lua" } },
+    })
+    workflow.run(def(), "t", "TASK", env)
+    assert(has_line(env, "reason: (none)"))
+    assert(has_line(env, "last rule: b [APPROVE] → COMPLETE"))
+    assert(has_line(env, "適用候補: 2 ブロック / 対象ファイル: a.lua, b.lua"))
+    assert(has_line(env, "gA で適用候補を確認できます（自動適用はしません）。"))
+    eq(env.finished.candidates.count, 2)
+
+    local none = fake_env({ "impl", "ok\n[APPROVE]" })
+    workflow.run(def(), "t", "TASK", none)
+    assert(has_line(none, "last rule: b [APPROVE] → COMPLETE"))
+    assert(has_line(none, "適用候補: 0 ブロック / 対象ファイル: (none)"))
+    assert(has_line(none, "gA で確認できる変更ブロックはありません。"))
+  end,
+
+  ["run: resume re-executes the failed step with (再開) and pre-failure vars"] = function()
+    local first = fake_env({ "impl", "bad" })
+    workflow.run(def(), "t", "TASK", first)
+    local r = first.finished.resume
+
+    local second = fake_env({ "ok\n[APPROVE]" })
+    workflow.run(def(), "t", "TASK", second, {
+      start_index = r.index,
+      is_retry = true,
+      count = r.count,
+      max_steps = r.max_steps,
+      vars = r.vars,
+    })
+    eq(#second.requests, 1)
+    eq(second.requests[1].step, "b")
+    assert(second.requests[1].text:find("B impl / impl / 2", 1, true))
+    assert(has_line(second, "### [2/5] b (m) (再開)"))
+    assert(has_line(second, "--- workflow: t (resume) ---"))
+    assert(not has_line(second, "a → b"))
+    assert(has_line(second, "--- workflow: COMPLETE (2 steps) ---"))
+    eq(second.finished.count, 2)
+  end,
+
+  ["run: max_steps resume starts the unexecuted next step as a new step"] = function()
+    local d = {
+      max_steps = 1,
+      steps = {
+        { name = "a", persona = "p", instruction = "A" },
+        { name = "b", persona = "p", instruction = "B{previous_response}" },
+      },
+    }
+    local first = fake_env({ "A-out" })
+    workflow.run(d, "t", "T", first)
+    eq(#first.requests, 1)
+    local info = first.finished
+    eq(info.reason_kind, "maxSteps")
+    local r = info.resume
+    eq(r.index, 2)
+    eq(r.count, 1)
+    eq(r.vars.previous_response, "A-out")
+
+    local second = fake_env({ "B-result" })
+    workflow.run(d, "t", "T", second, {
+      start_index = r.index,
+      is_retry = false,
+      count = r.count,
+      max_steps = 5,
+      vars = r.vars,
+    })
+    eq(second.requests[1].step, "b")
+    assert(second.requests[1].text:find("BA-out", 1, true))
+    assert(has_line(second, "### [2/5] b (m)"))
+    assert(not has_line(second, "(再開)"))
+    assert(has_line(second, "--- workflow: t (resume) ---"))
+    assert(has_line(second, "--- workflow: COMPLETE (2 steps) ---"))
   end,
 }

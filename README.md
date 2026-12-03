@@ -17,6 +17,8 @@ plugin dependencies.
 - `/compact` summarizes the conversation and carries the summary into later requests
 - Workflows: run a plan → implement → review → fix loop with multiple personas
   (`/workflow`), with transitions decided by the plugin, not the AI
+- Workflow progress HUD in the output winbar, an exit summary with diff
+  candidates, and `R` to resume an aborted workflow from the held state
 - Diff-and-apply for AI-generated code blocks, with SEARCH/REPLACE patch format
 - Per-pair diff review with `gH` (adopt/reject each SEARCH/REPLACE pair)
 - Completion in the input pane via `<C-x><C-o>` (`/` commands, `@` tokens, `@file:` paths)
@@ -140,6 +142,11 @@ User commands: `:AiChatOpen`, `:AiChatClose`, `:AiChatToggle`.
 | `gH` | Review each SEARCH/REPLACE pair at cursor (adopt `<CR>` / reject `q`) |
 | `gy` | Yank code block at cursor |
 | `]]` / `[[` | Jump to next/previous code block |
+| `R` | Resume an aborted workflow from the held state |
+
+The output pane's `R` is buffer-local; it does nothing unless the last workflow
+ended with `ABORT`. It never re-expands `@` context, re-runs `@cmd`, or re-reads
+the workflow definition.
 
 ### Input pane keymaps
 
@@ -259,6 +266,22 @@ approves or `max_steps` (default 10) is reached.
 - Press `<C-c>` to stop. Edits are never applied automatically: use `ga` /
   `gA`. After a workflow, `gA` only applies the blocks from the last step that
   produced edits, so superseded blocks from earlier iterations are skipped.
+- While it runs, the output pane's winbar shows
+  `▶ <workflow> · <step> · <n>/<max> · <MM:SS> · usage ...`. It ends as
+  `✓ COMPLETE · <n> steps · <MM:SS>` or `✗ ABORT (<reason>)` and stays there
+  until the next `/workflow`, `/clear`, or closing the chat. Hiding and
+  re-showing the output pane restores it.
+- When it ends, a summary is appended: the result and reason, the last rule
+  marker, elapsed time and cumulative usage, and the diff candidates
+  (`適用候補`) with their target files plus a `gA` hint. If there are candidates
+  and the current window is one of the chat panes, the `gA` review queue opens;
+  if you are elsewhere you only get a notification. Nothing is applied
+  automatically.
+- Press `R` in the output pane to resume an `ABORT`ed workflow from the held
+  state. API errors, user stops, and missing/unknown markers retry the failed
+  step; `max_steps` asks for a new limit (default: current + 10) and continues
+  from the next unexecuted step. The held state survives normal chat sends and
+  is discarded by the next `/workflow`, `/clear`, or closing the chat.
 
 Define workflows globally in `setup()` or per project in
 `<cwd>/.ai-chat/workflows.lua`. Project definitions override global ones, which
