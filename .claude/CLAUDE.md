@@ -14,7 +14,7 @@ Neovim 上で動作する AI チャットプラグイン。**Lua（UI／Neovim �
   - `doc/deepseek-provider-spec.md`：モデル名に応じた接続先の切り替え（`providers`）。
   - `doc/cmd-context-spec.md`：`@cmd` コンテキスト（外部コマンド出力の添付）。
   - `doc/claude-md-import-spec.md`：CLAUDE.md の `@import` 展開と `~/.claude/CLAUDE.md` の読み込み。
-  - `doc/workflow-spec.md`：`/workflow`（複数ペルソナによる plan → implement → review → fix のループ実行）。
+  - `doc/workflow-spec.md`：`/workflow`（複数ペルソナによる plan → implement → review → fix のループ実行）。進捗 HUD（出力ペイン winbar）・終了サマリ・適用候補の自動 diff・`R` による ABORT 後の再開も含む。
   - `doc/model-show-spec.md`：`/model` を引数なしで実行したときの現在モデル表示。
   - `doc/retry-spec.md`：`/retry`（直近要求の再生成。`/retry <text>` で置き換え）。
   - `doc/compact-spec.md`：`/compact`（会話履歴の要約と system への引き継ぎ）。
@@ -34,6 +34,8 @@ Neovim 上で動作する AI チャットプラグイン。**Lua（UI／Neovim �
 - 外部コマンドの実行は Lua 側（`@cmd`）だけで行う。AI の応答に含まれるコマンドの自動実行（tool use）はしない。必要なときは AI がユーザーに `` @cmd:`...` `` の実行を依頼する（`BASE_SYSTEM` で指示）。
 
 - 要約（`/compact`）も Lua 側の状態として保持する（`state.summary`）。通常チャットと `/retry` の system にだけ `## これまでの会話の要約` として挿入し、`/workflow` の step には渡さない。要約生成自体は専用の `COMPACT_SYSTEM` を使い、CLAUDE.md・persona・`/system` を混ぜない。
+- workflow の HUD / 再開状態も Lua 側の `state` だけが保持する（`state.hud` / `state.resume` / `state.resume_pending`）。HUD は `state.hud` の写像として出力ペインの winbar に出す。`R`（出力ペイン限定）は直近の workflow が ABORT のときだけ有効で、`@` の再展開・`@cmd` の再実行・workflow 定義の再読込はしない。`max_steps` 超過での ABORT は上限をユーザー入力で決めて次の未実行 step から、それ以外は失敗した step を同じ `count` で再実行する。`/clear`・チャットを開き直す・新規 `/workflow` で再開状態は破棄される。
+- workflow 終了時の適用候補は `state.workflow_edit_start` 以降の SEARCH/REPLACE ブロックのみ（`nil` なら候補なし）。候補があるとき、チャットペインにフォーカスしていれば既存の `gA` キュー経路で diff を開く。**自動適用は決してしない**。
 - `/retry` は引数なしだと保存済みの user content を再送する（`@` の再展開・`@cmd` の再実行はしない）。古い assistant 応答は置き換え、user を二重に積まない。`/retry` と `/compact` は実行中ジョブ（`state.job_id` / `state.workflow`）がある間は何もしない。
 
 ## 守るべき設計ルール

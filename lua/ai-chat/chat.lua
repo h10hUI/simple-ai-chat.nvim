@@ -599,11 +599,8 @@ end
 local function apply_workflow_finish(info)
   state.hud = info.hud
   update_output_winbar()
-  if info.result == "COMPLETE" then
-    state.resume = nil
-  elseif info.resume then
-    state.resume = info.resume
-  end
+  -- resume が無い終了（COMPLETE や不正な再開位置の ABORT など）で古い再開状態を残さない
+  state.resume = info.result ~= "COMPLETE" and info.resume or nil
 
   local candidates = info.candidates or { count = 0, blocks = {} }
   if candidates.count < 1 then return end
@@ -613,7 +610,11 @@ local function apply_workflow_finish(info)
     or (state.output_buf and vim.api.nvim_buf_is_valid(state.output_buf)
       and vim.api.nvim_win_get_buf(cur) == state.output_buf)
   if on_chat then
-    open_diff_queue(candidates.blocks)
+    -- on_end が state.workflow を解除した後に開く（実行中扱いのまま diff UI を出さない）
+    vim.schedule(function()
+      if not is_open() then return end
+      open_diff_queue(candidates.blocks)
+    end)
   else
     vim.notify(
       ("Workflow %s: %d candidate block(s). Use gA in the output pane."):format(info.result, candidates.count),
