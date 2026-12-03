@@ -88,6 +88,18 @@ local function last_payload()
 end
 
 return {
+  ["input buffer pins <C-x><C-o> over a global insert mapping"] = function()
+    vim.keymap.set("i", "<C-x><C-o>", "<Nop>")
+    open()
+    local m = vim.api.nvim_buf_call(input_buf(), function()
+      return vim.fn.maparg("<C-x><C-o>", "i", false, true)
+    end)
+    vim.keymap.del("i", "<C-x><C-o>")
+    eq(m.buffer, 1)
+    eq(m.noremap, 1)
+    eq(m.rhs, "<C-x><C-o>")
+  end,
+
   ["input buffer uses the completion omnifunc"] = function()
     open()
     eq(vim.bo[input_buf()].omnifunc, "v:lua.require'ai-chat.completion'.omnifunc")
@@ -236,7 +248,7 @@ return {
     send("next")
     -- 直前の user/assistant が残っているので 3 件目になる
     eq(#last_payload().messages, 3)
-    assert(not last_payload().system:find("これまでの会話の要約", 1, true))
+    assert(not last_payload().system:find("## これまでの会話の要約\n\n", 1, true))
     deliver("a2")
   end,
 
@@ -254,7 +266,7 @@ return {
     vim.notify = orig
     send("next")
     eq(#last_payload().messages, 3)
-    assert(not last_payload().system:find("これまでの会話の要約", 1, true))
+    assert(not last_payload().system:find("## これまでの会話の要約\n\n", 1, true))
     assert(not out_text():find("--- compacted ---", 1, true))
     deliver("a2")
   end,
@@ -268,7 +280,7 @@ return {
     send("/clear")
     eq(#calls, 2)
     send("next")
-    assert(not last_payload().system:find("これまでの会話の要約", 1, true))
+    assert(not last_payload().system:find("## これまでの会話の要約\n\n", 1, true))
     deliver("a2")
   end,
 
@@ -288,7 +300,7 @@ return {
     claude_md.read = orig_read
     if not ok then error(sys) end
     local claude_at = sys:find("CLAUDE_MD_MARKER", 1, true)
-    local summary_at = sys:find("## これまでの会話の要約", 1, true)
+    local summary_at = sys:find("## これまでの会話の要約\n\n", 1, true)
     local user_at = sys:find("USER_SYSTEM", 1, true)
     assert(claude_at and summary_at and user_at, "missing CLAUDE.md marker, summary, or user system")
     assert(claude_at < summary_at and summary_at < user_at,
@@ -331,7 +343,7 @@ return {
     })
     chat.run_workflow(opts2, "one go")
     eq(#calls, 3)
-    assert(not calls[3].req.payload.system:find("これまでの会話の要約", 1, true),
+    assert(not calls[3].req.payload.system:find("## これまでの会話の要約\n\n", 1, true),
       "workflow must not receive the summary")
     deliver("done")
   end,

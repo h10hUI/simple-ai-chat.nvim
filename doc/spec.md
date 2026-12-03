@@ -117,7 +117,7 @@ deno/
 | `<Up>` / `<Down>` | プロンプト履歴 |
 | `<C-x><C-o>` | 入力補完（`/` コマンド名、`@` トークン、`@file:` パス） |
 
-補完は入力バッファの `omnifunc`（`v:lua.require'ai-chat.completion'.omnifunc`）だけで提供し、専用のキーマップや自動ポップアップは追加しない。詳細は `doc/input-completion-spec.md`。
+補完は入力バッファの `omnifunc`（`v:lua.require'ai-chat.completion'.omnifunc`）で提供する。グローバルのマップ（fzf-complete 等）に奪われないよう、入力バッファに限り `<C-x><C-o>` をバッファローカルの noremap で固定する。それ以外の専用キーマップや自動ポップアップは追加しない。詳細は `doc/input-completion-spec.md`。
 
 ---
 

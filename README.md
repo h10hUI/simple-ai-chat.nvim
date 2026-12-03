@@ -153,7 +153,9 @@ User commands: `:AiChatOpen`, `:AiChatClose`, `:AiChatToggle`.
 | `<Up>` / `<Down>` | normal | Prompt history |
 | `<C-x><C-o>` | insert | Complete `/` commands, `@` tokens, and `@file:` paths |
 
-Completion is provided only through the input buffer's `omnifunc`; there is no
+Completion is provided through the input buffer's `omnifunc`. `<C-x><C-o>` is
+pinned with a buffer-local `noremap` in the input pane, so global insert-mode
+mappings (for example fzf-complete) cannot take it over; there is no other
 extra keymap and no automatic popup. At the start of the first line, `/` offers
 the slash command names. At a token boundary, `@` offers `@buf`, `@bufs`,
 `@sel`, `@diag`, `@file:`, and `@cmd:`. After `@file:` it completes file paths

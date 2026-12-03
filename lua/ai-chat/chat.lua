@@ -33,6 +33,7 @@ local BASE_SYSTEM = [[
 -- /compact の要約生成にだけ使う system。BASE_SYSTEM / CLAUDE.md / persona / /system は混ぜない。
 local COMPACT_SYSTEM = [[
 これまでの会話を、以降の会話に引き継ぐための要約に圧縮してください。目的・制約・決定事項・未解決の課題・変更したファイル・重要な事実を含め、要約本文だけを返してください。
+要約は必ず会話で使われている言語（日本語の会話なら日本語）で書き、中国語など他の言語に切り替えないでください。
 ]]
 
 local function resolve_provider(providers, model)
@@ -276,8 +277,13 @@ function M.open(opts)
   vim.bo[state.input_buf].swapfile = false
   vim.bo[state.input_buf].filetype = "ai-chat-input"
   vim.bo[state.input_buf].modifiable = true
-  -- <C-x><C-o> で / コマンド・@ トークン・@file: パスを補完する（新規キーマップは追加しない）
+  -- <C-x><C-o> で / コマンド・@ トークン・@file: パスを補完する。
+  -- ユーザーのグローバルな挿入モードマップ（fzf-complete 等）に奪われないよう、入力バッファに限り
+  -- バッファローカルの noremap で <C-x><C-o> を組み込みの omni 補完に固定する。
   vim.bo[state.input_buf].omnifunc = "v:lua.require'ai-chat.completion'.omnifunc"
+  vim.keymap.set("i", "<C-x><C-o>", "<C-x><C-o>", {
+    buffer = state.input_buf, noremap = true, silent = true, desc = "ai-chat: omni completion",
+  })
   vim.api.nvim_win_set_buf(state.input_win, state.input_buf)
 
   update_winbar()

@@ -11,7 +11,7 @@
 
 ## 変更不要な箇所
 
-- 入力ペインの既存キーマップ（`chat.lua:209` の `setup_input_keymaps`）: `<CR>` / `<C-CR>` 送信、`<C-c>` 停止、`<Esc>` / `<C-j>` フォーカス、`<Up>` / `<Down>` 履歴。新しいキーマップは追加しない。
+- 入力ペインの既存キーマップ（`chat.lua:209` の `setup_input_keymaps`）: `<CR>` / `<C-CR>` 送信、`<C-c>` 停止、`<Esc>` / `<C-j>` フォーカス、`<Up>` / `<Down>` 履歴。新しいキーマップは、下記の `<C-x><C-o>` のバッファローカル固定だけを追加する。
 - 送信経路（`M.send`）とスラッシュコマンドの解析（`commands.lua:68` の `M.handle` の `^/(%S+)%s*(.*)$`）。
 - `@` トークンの解析（`context.lua:210` の `extract_tokens`、`context.lua:246` の `build_user_content`）。補完は解析結果を変更しない。
 - `@` トークンの 6 種類と意味（`@buf` / `@bufs` / `@sel` / `@file:<path>` / `@diag` / `` @cmd:`<command>` ``）。
@@ -25,7 +25,7 @@
 
 - 入力バッファ（`filetype=ai-chat-input`）の `omnifunc` を設定する。
 - 挿入モードで `<C-x><C-o>` を押すと、`omnifunc` が呼ばれ、候補があれば Vim 標準の補完ポップアップが出る。
-- 独自のキーマップ、自動ポップアップ、インサートモード以外の起動は追加しない。
+- ユーザーのグローバルな挿入モードマップ（fzf-complete など）に `<C-x><C-o>` を奪われないよう、入力バッファに限り `<C-x><C-o>` → `<C-x><C-o>`（`noremap`、バッファローカル）をマップして組み込みの omni 補完に固定する。それ以外のキーマップ、自動ポップアップ、インサートモード以外の起動は追加しない。
 - `omnifunc` の設定はバッファローカル（例: `vim.bo[buf].omnifunc = "v:lua.require'ai-chat.completion'.omnifunc"`）。
 
 補完の表示状態は Neovim が管理する。プラグインは `completionOpen` / `completionContext` のような独自状態を持たない。形式仕様の `completionOpen = true` はポップアップ表示中、`closeCompletion` は `<Esc>` / `<C-e>` などでポップアップが閉じた状態に対応する。
@@ -121,7 +121,7 @@
 | --- | --- |
 | `lua/ai-chat/completion.lua`（新規） | `classify(before, is_first_line)`、`candidates(kind, prefix, deps)`、`omnifunc(findstart, base)` を追加する。`deps` は `command_names` と `file_complete` を受け取り、テストで差し替えられるようにする。 |
 | `lua/ai-chat/commands.lua` | `M.names()` を追加する（`handlers` のキーを昇順で返す）。 |
-| `lua/ai-chat/chat.lua` | `M.open` で入力バッファの `omnifunc` を設定する。既存のキーマップは変更しない。 |
+| `lua/ai-chat/chat.lua` | `M.open` で入力バッファの `omnifunc` と、`<C-x><C-o>` のバッファローカル noremap を設定する。既存のキーマップは変更しない。 |
 | `lua/ai-chat/init.lua` | 変更なし（`omnifunc` はモジュールパスで参照する）。 |
 | `plugin/ai-chat.lua` | 変更なし。 |
 
@@ -138,7 +138,7 @@
 
 ## 決定事項
 
-- 起動は `omnifunc` + `<C-x><C-o>`。独自キーマップ、自動ポップアップ、インサートモード以外の起動は追加しない（既存の入力キーマップを増やさないため）。
+- 起動は `omnifunc` + `<C-x><C-o>`。`<C-x><C-o>` のバッファローカル固定以外の独自キーマップ、自動ポップアップ、インサートモード以外の起動は追加しない。
 - コマンド候補は `commands.names()` から生成する。ハードコードしない（新しいコマンドが自動的に候補へ入る）。
 - `@` 候補は既存の 6 種類だけ。あいまい一致、説明文の表示、引数候補は提供しない。
 - `@file:` のパス補完は `getcompletion(prefix, "file")` を使い、空白を含むパスを除外する。`@file:(%S+)` の解析と整合させるため。
