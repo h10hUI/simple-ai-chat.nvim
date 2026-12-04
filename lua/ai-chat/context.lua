@@ -678,7 +678,8 @@ function M.build_user_content(prompt, state, deps)
     elseif t.kind == "diag" then
       body = context_diag(state)
     elseif t.kind == "file" then
-      if has_glob_chars(t.arg) then
+      -- `[id].tsx` のように glob 文字を含む実在パスは単一ファイルとして読む。
+      if has_glob_chars(t.arg) and vim.fn.filereadable(vim.fn.expand(t.arg)) == 0 then
         body = context_file_glob(t.arg)
       else
         body = context_file(t.arg)

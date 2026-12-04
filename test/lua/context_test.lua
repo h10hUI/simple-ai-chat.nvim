@@ -173,6 +173,15 @@ return {
     assert(content:find("c.txt", 1, true) == nil, content)
   end,
 
+  ["build_user_content: existing path with glob chars is read as a single file"] = function()
+    local dir = temp_dir()
+    vim.fn.mkdir(dir .. "/[id]", "p")
+    write_file(dir .. "/[id]/page.tsx", "PAGE")
+    local content = context.build_user_content("@file:" .. dir .. "/[id]/page.tsx x", {})
+    assert(content:find("PAGE", 1, true), content)
+    assert(content:find("no files match", 1, true) == nil, content)
+  end,
+
   ["build_user_content: glob with no matches yields an error marker"] = function()
     local pattern = "/nonexistent-" .. vim.fn.tempname() .. "/*.xyz"
     local content = context.build_user_content("@file:" .. pattern, {})
