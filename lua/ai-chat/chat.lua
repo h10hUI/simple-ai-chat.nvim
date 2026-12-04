@@ -6,6 +6,7 @@ local diff = require("ai-chat.diff")
 local workflow = require("ai-chat.workflow")
 local claude_md_loader = require("ai-chat.claude_md")
 local skills = require("ai-chat.skills")
+local stickies = require("ai-chat.stickies")
 
 local BASE_SYSTEM = [[
 ファイルを修正するときは、必ず次の SEARCH/REPLACE 形式のコードブロックで変更部分のみを返してください。ファイル全文を返す必要はありません。
@@ -392,6 +393,18 @@ function M.open(opts)
     buffer = state.input_buf, noremap = true, silent = true, desc = "ai-chat: omni completion",
   })
   vim.api.nvim_win_set_buf(state.input_win, state.input_buf)
+
+  -- プロジェクト既定スティッキーを初期値にする。読み込みは open 時だけ。
+  -- 存在しない・trust 拒否・サブセット外でもチャットは通常どおり開き、警告だけ出す。
+  local loaded = stickies.load(vim.fn.getcwd())
+  state.stickies = loaded.tokens
+  local notices = stickies.notice_lines(loaded.notices)
+  if #notices > 0 then
+    local block = { "" }
+    vim.list_extend(block, notices)
+    table.insert(block, "")
+    output_append(block)
+  end
 
   update_winbar()
   update_output_winbar()

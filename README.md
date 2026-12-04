@@ -179,6 +179,28 @@ last for the session (reset when the chat is closed).
 | Remove one | `/unpin @buf` |
 | Clear all | `/unpin` |
 
+A project can ship default stickies in `<cwd>/.ai-chat/stickies.yaml`. They seed
+the session when the chat opens:
+
+```yaml
+# .ai-chat/stickies.yaml
+stickies:
+  - "@buf"
+  - "@file:lua/ai-chat/chat.lua"
+  - "@tree:lua"
+```
+
+Only this small YAML subset is supported: blank lines, `#` line comments, the
+`stickies:` key, and `- value` items (leading whitespace allowed; surrounding
+`"` stripped). If `stickies:` is missing, is not a list, or the file uses other
+YAML syntax, the whole file is ignored with a warning. Valid tokens are the nine
+context kinds (`@buf`, `@bufs`, `@sel`, `@diag`, `@tree`, `@file:<path>`,
+`@grep:<pattern>`, `@skill:<name>`, `@tree:<dir>`); `@file:`/`@grep:`/`@skill:`/
+`@tree:` need a non-empty argument and `@cmd:` is not allowed. Invalid tokens are
+skipped individually with a warning. The file is read only when the chat opens
+(through the trust check), and `/pin` / `/unpin` never write back to it, so
+reopening restores the file defaults.
+
 ### Slash commands
 
 | Command | Action |

@@ -4,6 +4,7 @@ local chat = require("ai-chat.chat")
 local claude_md = require("ai-chat.claude_md")
 local skills = require("ai-chat.skills")
 local diff = require("ai-chat.diff")
+local stickies = require("ai-chat.stickies")
 
 -- job.start を同期スタブに差し替え、送信 payload とコールバックを観測する。
 -- 実プロセスは起動しない。
@@ -200,6 +201,16 @@ local W_MAX = {
     } },
   },
 }
+
+-- 既定スティッキーの読み込みを固定内容で差し替える（実 FS と trust 確認を使わない）。
+local function with_stickies(content, readable, fn)
+  with_stub(stickies, "default_deps", function()
+    return {
+      filereadable = function() return readable == false and 0 or 1 end,
+      secure_read = function() return content end,
+    }
+  end, fn)
+end
 
 return {
   ["input buffer pins <C-x><C-o> over a global insert mapping"] = function()
@@ -1140,5 +1151,96 @@ return {
     assert(winbar(outwin):find("usage input=10 output=2", 1, true), winbar(outwin))
     deliver_with_usage("ok\n[APPROVE]", { input_tokens = 5, output_tokens = 1 })
     assert(out_text():find("usage: input=15 output=3", 1, true))
+  end,
+
+  ["open applies default stickies from the project file"] = function()
+    with_stickies("stickies:\n  - \"@buf\"\n", true, function()
+      open()
+      eq(winbar(find_win("ai-chat-input")), "📌 @buf")
+      send("hello")
+      assert(last_payload().messages[1].content:find("<context @buf>", 1, true))
+      deliver("hi")
+    end)
+  end,
+
+  ["open applies default stickies in file order without duplicates"] = function()
+    with_stickies("stickies:\n  - @file:a\n  - @buf\n  - @file:a\n", true, function()
+      open()
+      eq(winbar(find_win("ai-chat-input")), "📌 @file:a @buf")
+    end)
+  end,
+
+  ["trust denial opens the chat with a warning and no stickies"] = function()
+    with_stickies(nil, true, function()
+      open()
+      eq(winbar(find_win("ai-chat-input")), "📌 (none)")
+      assert(out_text():find("[ERROR] .ai-chat/stickies.yaml: not trusted", 1, true), out_text())
+    end)
+  end,
+
+  ["malformed default stickies are ignored with a warning"] = function()
+    with_stickies("stickies: [\"@buf\"]", true, function()
+      open()
+      eq(winbar(find_win("ai-chat-input")), "📌 (none)")
+      assert(out_text():find("unsupported YAML syntax", 1, true), out_text())
+    end)
+  end,
+
+  ["default stickies skip invalid tokens and keep valid ones"] = function()
+    local content = table.concat({
+      "stickies:",
+      "  - \"@cmd:git diff\"",
+      "  - \"@file:\"",
+      "  - \"@bogus\"",
+      "  - \"@buf\"",
+      "",
+    }, "\n")
+    with_stickies(content, true, function()
+      open()
+      eq(winbar(find_win("ai-chat-input")), "📌 @buf")
+      local text = out_text()
+      assert(text:find("[ERROR] @cmd cannot be pinned", 1, true), text)
+      assert(text:find("[ERROR] invalid sticky token: @file:", 1, true), text)
+      assert(text:find("[ERROR] invalid sticky token: @bogus", 1, true), text)
+    end)
+  end,
+
+  ["absent default stickies add no warning"] = function()
+    with_stickies(nil, false, function()
+      open()
+      eq(winbar(find_win("ai-chat-input")), "📌 (none)")
+      eq(out_text():find("stickies.yaml", 1, true), nil)
+    end)
+  end,
+
+  ["default stickies are session-only and restored on reopen"] = function()
+    with_stickies("stickies:\n  - \"@buf\"\n", true, function()
+      open()
+      chat.pin("@tree")
+      eq(winbar(find_win("ai-chat-input")), "📌 @buf @tree")
+      send("/unpin")
+      eq(winbar(find_win("ai-chat-input")), "📌 (none)")
+      open()
+      eq(winbar(find_win("ai-chat-input")), "📌 @buf")
+    end)
+  end,
+
+  ["/clear keeps default stickies"] = function()
+    with_stickies("stickies:\n  - \"@buf\"\n", true, function()
+      open()
+      send("/clear")
+      eq(winbar(find_win("ai-chat-input")), "📌 @buf")
+    end)
+  end,
+
+  ["workflow applies default stickies once at the start"] = function()
+    with_stickies("stickies:\n  - \"@buf\"\n", true, function()
+      open()
+      chat.run_workflow(workflow_opts({ w = W_ONCE }), "w hello")
+      assert(calls[1].req.payload.messages[1].content:find("<context @buf>", 1, true))
+      deliver("A-out")
+      assert(calls[2].req.payload.messages[1].content:find("<context @buf>", 1, true))
+      deliver("ok\n[APPROVE]")
+    end)
   end,
 }
