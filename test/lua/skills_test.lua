@@ -178,4 +178,41 @@ return {
     assert(text:find("Project (project, shadowed by personal, @skill:dup): j-desc", 1, true), text)
     assert(text:find("Display Name (project, @skill:dir-key): d-desc", 1, true), text)
   end,
+  ["front matter: surrounding quotes are stripped"] = function()
+    local cwd, home = roots()
+    write(home .. "/.claude/skills/q/SKILL.md", '---\nname: "Quoted"\ndescription: \'Single\'\n---\nB')
+    local list = skills.scan(cwd, home)
+    eq(list[1].name, "Quoted")
+    eq(list[1].description, "Single")
+  end,
+
+  ["collect: unset HOME skips personal root without error"] = function()
+    local cwd = tmpdir()
+    add_project(cwd, "p", "P", "pd")
+    local orig = vim.env.HOME
+    vim.env.HOME = nil
+    local ok, list = pcall(skills.scan, cwd)
+    vim.env.HOME = orig
+    assert(ok, list)
+    eq(#list, 1)
+    eq(list[1].key, "p")
+  end,
+
+  ["resolve: both invalid reports both reasons"] = function()
+    local cwd, home = roots()
+    vim.fn.mkdir(home .. "/.claude/skills/foo", "p")
+    add_project(cwd, "foo", nil, "d")
+    local r = skills.resolve("foo", cwd, home)
+    eq(r.error, "invalid")
+    assert(r.reason:find("personal: SKILL.md not found", 1, true), r.reason)
+    assert(r.reason:find("project: missing front matter name", 1, true), r.reason)
+  end,
+
+  ["prompt_index: collapses whitespace and caps description length"] = function()
+    local cwd, home = roots()
+    add_personal(home, "a", "A  Name", string.rep("x", 400))
+    local text = skills.prompt_index(cwd, home)
+    assert(text:find("- A Name: ", 1, true), text)
+    assert(not text:find(string.rep("x", 301), 1, true), text)
+  end,
 }

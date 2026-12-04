@@ -246,11 +246,14 @@ local function extract_tokens(prompt)
     end
   end
   for name in prompt:gmatch("@skill:(%S+)") do
+    name = name:gsub("[,.;:!?)%]、。）]+$", "")
+    if name == "" then goto continue end
     local key = "@skill:" .. name
     if not seen[key] then
       seen[key] = true
       table.insert(order, { kind = "skill", arg = name, key = key })
     end
+    ::continue::
   end
   for token in prompt:gmatch("@(%w+)") do
     if token == "bufs" or token == "buf" or token == "sel" or token == "diag" then

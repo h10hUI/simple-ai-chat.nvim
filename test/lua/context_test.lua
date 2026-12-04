@@ -45,6 +45,13 @@ return {
     )
   end,
 
+  ["extract_token_keys: skill trailing punctuation is not part of the name"] = function()
+    eq(
+      context.extract_token_keys("use @skill:pdf. and (@skill:deploy), @skill:."),
+      { ["@skill:pdf"] = true, ["@skill:deploy"] = true }
+    )
+  end,
+
   ["extract_token_keys: duplicate skill expands once"] = function()
     eq(context.extract_token_keys("@skill:pdf @skill:pdf"), { ["@skill:pdf"] = true })
   end,

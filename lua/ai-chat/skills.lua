@@ -5,10 +5,30 @@ local SKILL_FILE = "SKILL.md"
 -- home を省略した場合は環境変数から補う（呼び出し側は通常 cwd だけを渡す）。
 local function roots(cwd, home)
   home = home or vim.env.HOME
-  return {
-    { source = "personal", dir = home .. "/.claude/skills" },
-    { source = "project", dir = cwd .. "/.claude/skills" },
-  }
+  local list = {}
+  if type(home) == "string" and home ~= "" then
+    table.insert(list, { source = "personal", dir = home .. "/.claude/skills" })
+  end
+  table.insert(list, { source = "project", dir = cwd .. "/.claude/skills" })
+  return list
+end
+
+-- 前後の対になった引用符を外す。
+local function unquote(value)
+  local q = value:match("^([\"'])")
+  if q and #value >= 2 and value:sub(-1) == q then
+    return value:sub(2, -2)
+  end
+  return value
+end
+
+-- 改行・連続空白を 1 つの空白にまとめ、system / 一覧で行が崩れないようにする。
+local function one_line(text, max)
+  text = text:gsub("%s+", " ")
+  if max and vim.fn.strchars(text) > max then
+    text = vim.fn.strcharpart(text, 0, max) .. "…"
+  end
+  return text
 end
 
 -- トークンのキーはディレクトリ名だけを受け付ける。パス操作を混ぜない。
@@ -38,7 +58,7 @@ local function parse_front_matter(lines)
       return nil, "unsupported multi-line front matter"
     end
     local key, value = line:match("^([%w_-]+):%s*(.*)$")
-    if key then meta[key] = value end
+    if key then meta[key] = unquote(vim.trim(value)) end
   end
 
   return {
@@ -108,11 +128,12 @@ function M.collect(cwd, home)
   local result = { personal = {}, project = {} }
   for _, root in ipairs(roots(cwd, home)) do
     if vim.fn.isdirectory(root.dir) == 1 then
-      local names = vim.fn.readdir(root.dir)
+      local ok, names = pcall(vim.fn.readdir, root.dir)
+      if not ok or type(names) ~= "table" then names = {} end
       table.sort(names)
       for _, dir_name in ipairs(names) do
-        local skill = read_skill(root.dir, dir_name)
-        if skill then
+        local read_ok, skill = pcall(read_skill, root.dir, dir_name)
+        if read_ok and skill then
           skill.key = dir_name
           skill.source = root.source
           result[root.source][dir_name] = skill
@@ -165,7 +186,10 @@ function M.resolve(name, cwd, home)
   local personal = all.personal[name]
   local project = all.project[name]
   if personal or project then
-    local reason = (personal and personal.reason) or (project and project.reason)
+    local reasons = {}
+    if personal and personal.reason then table.insert(reasons, "personal: " .. personal.reason) end
+    if project and project.reason then table.insert(reasons, "project: " .. project.reason) end
+    local reason = #reasons == 1 and reasons[1]:gsub("^%a+: ", "") or table.concat(reasons, "; ")
     return { error = "invalid", reason = reason }
   end
   return { error = "unknown" }
@@ -183,7 +207,8 @@ function M.prompt_index(cwd, home)
     "",
   }
   for _, skill in ipairs(list) do
-    table.insert(lines, ("- %s: %s（`@skill:%s`）"):format(skill.name, skill.description, skill.key))
+    table.insert(lines, ("- %s: %s（`@skill:%s`）"):format(
+      one_line(skill.name, 80), one_line(skill.description, 300), skill.key))
   end
   return table.concat(lines, "\n")
 end

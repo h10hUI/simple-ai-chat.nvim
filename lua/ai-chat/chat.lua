@@ -587,9 +587,11 @@ end
 -- 通常チャット要求を送信し、応答を state.messages に積む。
 -- /send と /retry が同じ送信経路（system の要約付与を含む）を使うために共通化する。
 local function request_chat(opts, model)
+  local ok, index = pcall(skills.prompt_index, vim.fn.getcwd())
+  if not ok then index = nil end
   run_request(opts, {
     model = model,
-    system = build_system(state.system, nil, nil, state.summary, skills.prompt_index(vim.fn.getcwd())),
+    system = build_system(state.system, nil, nil, state.summary, index),
     messages = state.messages,
   }, {
     on_done = function(text)
