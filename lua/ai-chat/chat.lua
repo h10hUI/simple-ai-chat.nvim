@@ -5,6 +5,7 @@ local commands = require("ai-chat.commands")
 local diff = require("ai-chat.diff")
 local workflow = require("ai-chat.workflow")
 local claude_md_loader = require("ai-chat.claude_md")
+local skills = require("ai-chat.skills")
 
 local BASE_SYSTEM = [[
 ファイルを修正するときは、必ず次の SEARCH/REPLACE 形式のコードブロックで変更部分のみを返してください。ファイル全文を返す必要はありません。
@@ -43,9 +44,9 @@ local function resolve_provider(providers, model)
   return nil
 end
 
--- BASE_SYSTEM + CLAUDE.md + 要約 + persona + /system + notice の順に連結する。
--- 要約は通常チャットだけが渡す（workflow は渡さない）。persona / notice は workflow 用。
-local function build_system(user_system, persona, notice, summary)
+-- BASE_SYSTEM + CLAUDE.md + 要約 + スキル一覧 + persona + /system + notice の順に連結する。
+-- 要約とスキル一覧は通常チャットだけが渡す（workflow は渡さない）。persona / notice は workflow 用。
+local function build_system(user_system, persona, notice, summary, skill_index)
   local parts = { BASE_SYSTEM }
   local claude_md = claude_md_loader.read(vim.fn.getcwd())
   if claude_md and claude_md ~= "" then
@@ -53,6 +54,9 @@ local function build_system(user_system, persona, notice, summary)
   end
   if summary and summary ~= "" then
     table.insert(parts, "## これまでの会話の要約\n\n" .. summary)
+  end
+  if skill_index and skill_index ~= "" then
+    table.insert(parts, skill_index)
   end
   if persona and persona ~= "" then
     table.insert(parts, persona)
@@ -245,6 +249,7 @@ local function build_cmd_ctx(opts)
     current_model = function() return current_model(opts) end,
     retry = function(full_rest) M.retry(opts, full_rest) end,
     compact = function(full_rest) M.compact(opts, full_rest) end,
+    list_skills = function() return skills.summary_lines(vim.fn.getcwd()) end,
   }
 end
 
@@ -584,7 +589,7 @@ end
 local function request_chat(opts, model)
   run_request(opts, {
     model = model,
-    system = build_system(state.system, nil, nil, state.summary),
+    system = build_system(state.system, nil, nil, state.summary, skills.prompt_index(vim.fn.getcwd())),
     messages = state.messages,
   }, {
     on_done = function(text)

@@ -18,7 +18,7 @@
 - `/clear`（`lua/ai-chat/commands.lua:5` の `handlers.clear`）の `state.messages` クリアは変えない。
 - `/workflow` の実行モデル（各 step は独立した `messages` で、`state.messages` を参照・更新しない）は変えない。
 - 入力ペインの既存キーマップ（`chat.lua:209` の `setup_input_keymaps`）と送信ガード（`chat.lua:493` の `state.job_id or state.workflow`）は変えない。
-- `@` コンテキストの 6 種類（`@buf` / `@bufs` / `@sel` / `@file:<path>` / `@diag` / `` @cmd:`<command>` ``）と `context.lua:210` の `extract_tokens` の解析は変えない。`/retry <text>` は既存の展開経路を使う。
+- `@` コンテキストの 7 種類（`@buf` / `@bufs` / `@sel` / `@file:<path>` / `@diag` / `` @cmd:`<command>` `` / `@skill:<name>`）と `context.lua` の `extract_tokens` の解析は変えない。`/retry <text>` は既存の展開経路を使う（引数なしの `/retry` は `@skill:` も再展開しない）。
 - 差分適用（`ga` / `gA`）は変えない。`/retry` は出力ペインの差分ブロックに触れない。
 - 出力ペインの `filetype=ai-chat` / Markdown / `nomodifiable` / 追記のみ（`chat.lua:246-251`）は変えない。
 

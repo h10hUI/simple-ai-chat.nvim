@@ -9,9 +9,10 @@ plugin dependencies.
 ## Features
 
 - Two-pane chat window (output + input) with streaming responses
-- Context tokens for injecting code into prompts: `@buf`, `@bufs`, `@sel`, `@file:<path>`, `@diag`, `` @cmd:`<command>` ``
+- Context tokens for injecting code into prompts: `@buf`, `@bufs`, `@sel`, `@file:<path>`, `@diag`, `` @cmd:`<command>` ``, `@skill:<name>`
 - Sticky context pinned across the session (shown in the input pane's winbar)
-- Slash commands: `/clear`, `/quit`, `/pin`, `/unpin`, `/model`, `/system`, `/retry`, `/compact`, `/workflow`
+- Slash commands: `/clear`, `/quit`, `/pin`, `/unpin`, `/model`, `/system`, `/retry`, `/compact`, `/skills`, `/workflow`
+- Skills from Claude Code skill directories (`~/.claude/skills`, `.claude/skills`) via `@skill:<name>`, with a skill index in normal-chat system prompts
 - `/model` with no arguments shows the current model (session override or configured default)
 - `/retry` regenerates the last request without duplicating history; `/retry <text>` replaces the prompt
 - `/compact` summarizes the conversation and carries the summary into later requests
@@ -21,7 +22,7 @@ plugin dependencies.
   candidates, and `R` to resume an aborted workflow from the held state
 - Diff-and-apply for AI-generated code blocks, with SEARCH/REPLACE patch format
 - Per-pair diff review with `gH` (adopt/reject each SEARCH/REPLACE pair)
-- Completion in the input pane via `<C-x><C-o>` (`/` commands, `@` tokens, `@file:` paths)
+- Completion in the input pane via `<C-x><C-o>` (`/` commands, `@` tokens, `@file:` paths, `@skill:` names)
 - LSP diagnostics integration (Neovim builtin LSP + coc.nvim)
 - Per-model provider routing: switch between Claude and Anthropic-compatible
   endpoints (e.g. DeepSeek) with `/model`
@@ -158,15 +159,16 @@ the workflow definition.
 | `<Esc>` | normal | Focus output pane |
 | `<C-j>` | normal | Focus output pane |
 | `<Up>` / `<Down>` | normal | Prompt history |
-| `<C-x><C-o>` | insert | Complete `/` commands, `@` tokens, and `@file:` paths |
+| `<C-x><C-o>` | insert | Complete `/` commands, `@` tokens, `@file:` paths, and `@skill:` names |
 
 Completion is provided through the input buffer's `omnifunc`. `<C-x><C-o>` is
 pinned with a buffer-local `noremap` in the input pane, so global insert-mode
 mappings (for example fzf-complete) cannot take it over; there is no other
 extra keymap and no automatic popup. At the start of the first line, `/` offers
 the slash command names. At a token boundary, `@` offers `@buf`, `@bufs`,
-`@sel`, `@diag`, `@file:`, and `@cmd:`. After `@file:` it completes file paths
-from the current directory. See
+`@sel`, `@diag`, `@file:`, `@cmd:`, and `@skill:`. After `@file:` it completes
+file paths from the current directory; after `@skill:` it completes the names
+of valid skills. See
 [doc/input-completion-spec.md](doc/input-completion-spec.md).
 
 ### Context tokens
@@ -182,12 +184,14 @@ message sent to Claude:
 | `@file:<path>` | Contents of the given file |
 | `@diag` | LSP diagnostics of the original buffer (Neovim builtin LSP + coc.nvim) |
 | `` @cmd:`<command>` `` | Output of an external command (run via `sh -c`, 10s timeout; not pinnable) |
+| `@skill:<name>` | Body of `~/.claude/skills/<name>/SKILL.md` or `<cwd>/.claude/skills/<name>/SKILL.md` (front matter stripped) |
 
 Example:
 
 ```
 @diag fix all the errors please
 @cmd:`git diff --staged` write a commit message for this
+@skill:pdf summarize this PDF
 ```
 
 `@cmd` runs the command with `sh -c` in Neovim's cwd when you send the prompt
@@ -199,6 +203,26 @@ pinned tokens would re-run on every send.
 
 The AI never runs commands itself. The built-in system prompt tells it to ask
 you to run `` @cmd:`...` `` when it needs command output.
+
+### Skills
+
+Skills are read from `~/.claude/skills/<name>/SKILL.md` (personal) and
+`<cwd>/.claude/skills/<name>/SKILL.md` (project), one level deep. A skill is
+valid when its front matter has a non-empty `name` and `description`. The token
+key is the directory name; personal skills win over project skills with the
+same name (an invalid personal skill falls back to a valid project one).
+
+`@skill:<name>` expands the skill body (front matter excluded) into a
+`<context @skill:name>` block. Unknown or invalid names produce an
+`[Error: ...]` marker and the prompt is still sent. Duplicate tokens expand
+once. Skill bodies are never added automatically.
+
+When at least one valid skill exists, normal-chat requests get an
+`## 利用可能なスキル` index (names, descriptions, and how to ask for
+`@skill:<name>`) in the system prompt. Workflow steps and `/compact`
+summarization never receive it. `/skills` lists the available skills with
+their source (and flags same-name conflicts). See
+[doc/skills-spec.md](doc/skills-spec.md).
 
 ### Sticky context
 
@@ -225,6 +249,7 @@ Type these in the input pane:
 | `/system <text>` | Append additional system prompt for the session |
 | `/retry [text]` | Regenerate the last request; with `text`, replace the last prompt |
 | `/compact` | Summarize the conversation and continue with that summary |
+| `/skills` | List available skills with their source (personal / project) |
 | `/workflow [name] <task>` | Run a workflow (see below). Without arguments, list workflows |
 
 `/retry` re-sends the stored user message without duplicating it in the
@@ -390,6 +415,7 @@ routing design, [doc/cmd-context-spec.md](doc/cmd-context-spec.md) for the
 `@cmd` context token, [doc/workflow-spec.md](doc/workflow-spec.md) for
 workflows, [doc/retry-spec.md](doc/retry-spec.md) for `/retry`,
 [doc/compact-spec.md](doc/compact-spec.md) for `/compact`,
+[doc/skills-spec.md](doc/skills-spec.md) for `@skill:`,
 [doc/hunk-apply-spec.md](doc/hunk-apply-spec.md) for `gH`, and
 [doc/input-completion-spec.md](doc/input-completion-spec.md) for input
 completion.

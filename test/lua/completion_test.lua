@@ -1,10 +1,11 @@
 local eq = require("helper").eq
 local completion = require("ai-chat.completion")
 
-local function deps(commands_list, files)
+local function deps(commands_list, files, skill_list)
   return {
     command_names = function() return commands_list or {} end,
     file_complete = function() return files or {} end,
+    skill_names = function() return skill_list or {} end,
   }
 end
 
@@ -30,6 +31,14 @@ return {
     eq({ completion.classify("x @file:lua/ai-", false) }, { "file", 8 })
   end,
 
+  ["classify: @skill: names start after the colon"] = function()
+    eq({ completion.classify("@skill:", false) }, { "skill", 7 })
+    eq({ completion.classify("@skill:pd", false) }, { "skill", 7 })
+    eq({ completion.classify("x @skill:pd", false) }, { "skill", 9 })
+    eq({ completion.classify("@sk", false) }, { "token", 0 })
+    eq({ completion.classify("@skill", false) }, { "token", 0 })
+  end,
+
   ["classify: non-contexts are none"] = function()
     eq({ completion.classify("@cmd:g", false) }, { "none", -3 })
     eq({ completion.classify("foo@bu", false) }, { "none", -3 })
@@ -43,12 +52,19 @@ return {
     eq(completion.candidates("command", "", d), { "clear", "compact", "model", "retry", "system" })
   end,
 
-  ["candidates: six tokens in fixed order filtered by prefix"] = function()
+  ["candidates: seven tokens in fixed order filtered by prefix"] = function()
     eq(completion.candidates("token", "@bu", deps()), { "@buf", "@bufs" })
     eq(completion.candidates("token", "@", deps()), {
-      "@buf", "@bufs", "@sel", "@diag", "@file:", "@cmd:",
+      "@buf", "@bufs", "@sel", "@diag", "@file:", "@cmd:", "@skill:",
     })
     eq(completion.candidates("token", "@fi", deps()), { "@file:" })
+    eq(completion.candidates("token", "@sk", deps()), { "@skill:" })
+  end,
+
+  ["candidates: skill names filtered by prefix"] = function()
+    local d = deps(nil, nil, { "deploy", "pdf", "pdf-forms", "with space", "" })
+    eq(completion.candidates("skill", "pdf", d), { "pdf", "pdf-forms" })
+    eq(completion.candidates("skill", "", d), { "deploy", "pdf", "pdf-forms" })
   end,
 
   ["candidates: file paths drop empty and whitespace entries"] = function()

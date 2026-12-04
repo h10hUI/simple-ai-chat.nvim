@@ -16,7 +16,7 @@
 - `build_system` の既存の順序（`BASE_SYSTEM` → `CLAUDE.md` → persona → `/system` → notice）。要約は通常チャットのときだけ、`CLAUDE.md` の後・persona の前に挿入する。
 - `/clear` の既存の挙動（`state.messages` と `state.workflow_edit_start` のクリア、`--- cleared ---` の表示）。`state.summary` のクリアだけ追加する。
 - `/workflow` の実行モデル。workflow の step は要約を system に付与しない。
-- 差分適用（`ga` / `gA`）と `@` コンテキストの 6 種類（`@buf` / `@bufs` / `@sel` / `@file:<path>` / `@diag` / `` @cmd:`<command>` ``）は変えない。`/compact` はこれらに触れない。
+- 差分適用（`ga` / `gA`）と `@` コンテキストの 7 種類（`@buf` / `@bufs` / `@sel` / `@file:<path>` / `@diag` / `` @cmd:`<command>` `` / `@skill:<name>`）は変えない。`/compact` はこれらに触れない。要約生成の system にスキル一覧は入れない。
 - 出力ペインの仕様。
 - 入力ペインの既存キーマップと送信ガード（`chat.lua:493`）。
 

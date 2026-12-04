@@ -79,6 +79,10 @@ function handlers.compact(_, _, _, ctx, full_rest)
   ctx.compact(full_rest)
 end
 
+function handlers.skills(_, _, _, ctx)
+  ctx.append_output_lines(ctx.list_skills())
+end
+
 -- 入力補完用に、登録済みコマンド名を昇順で返す。
 function M.names()
   local names = {}

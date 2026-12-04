@@ -19,6 +19,7 @@ local function make_ctx(opts)
   }
   ctx.retry = opts.retry or function() end
   ctx.compact = opts.compact or function() end
+  ctx.list_skills = opts.list_skills or function() return { "", "--- skills ---", "(none)", "" } end
   return ctx, out
 end
 
@@ -143,7 +144,17 @@ return {
   ["names returns sorted command names including retry and compact"] = function()
     local names = commands.names()
     assert(vim.deep_equal(names, {
-      "clear", "compact", "model", "pin", "quit", "retry", "system", "unpin", "workflow",
+      "clear", "compact", "model", "pin", "quit", "retry", "skills", "system", "unpin", "workflow",
     }), "unexpected names: " .. vim.inspect(names))
+  end,
+
+  ["/skills appends the skill summary lines"] = function()
+    local state = {}
+    local ctx, out = make_ctx({
+      list_skills = function() return { "", "--- skills ---", "- pdf (personal): d", "" } end,
+    })
+    local handled = commands.handle("/skills", state, ctx)
+    assert(handled == true, "skills should be handled")
+    assert_lines(out, { "", "--- skills ---", "- pdf (personal): d", "" })
   end,
 }

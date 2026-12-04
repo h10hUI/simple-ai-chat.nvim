@@ -5,16 +5,17 @@
 入力ペインで `/` コマンドと `@` トークンの候補を出し、入力を補助する。
 
 - `/` で始まる行では、ビルトインのスラッシュコマンド名を補完する。
-- `@` トークンでは、既存の 6 種類（`@buf` / `@bufs` / `@sel` / `@file:` / `@diag` / `@cmd:`）を補完する。
+- `@` トークンでは、既存の 7 種類（`@buf` / `@bufs` / `@sel` / `@file:` / `@diag` / `@cmd:` / `@skill:`）を補完する。
 - `@file:` の後ろでは、cwd のファイルパスを補完する。
+- `@skill:` の後ろでは、有効なスキルの名前を補完する。
 - 候補がないときはポップアップを出さない。
 
 ## 変更不要な箇所
 
 - 入力ペインの既存キーマップ（`chat.lua:209` の `setup_input_keymaps`）: `<CR>` / `<C-CR>` 送信、`<C-c>` 停止、`<Esc>` / `<C-j>` フォーカス、`<Up>` / `<Down>` 履歴。新しいキーマップは、下記の `<C-x><C-o>` のバッファローカル固定だけを追加する。
 - 送信経路（`M.send`）とスラッシュコマンドの解析（`commands.lua:68` の `M.handle` の `^/(%S+)%s*(.*)$`）。
-- `@` トークンの解析（`context.lua:210` の `extract_tokens`、`context.lua:246` の `build_user_content`）。補完は解析結果を変更しない。
-- `@` トークンの 6 種類と意味（`@buf` / `@bufs` / `@sel` / `@file:<path>` / `@diag` / `` @cmd:`<command>` ``）。
+- `@` トークンの解析（`context.lua` の `extract_tokens`、`build_user_content`）。補完は解析結果を変更しない。
+- `@` トークンの 7 種類と意味（`@buf` / `@bufs` / `@sel` / `@file:<path>` / `@diag` / `` @cmd:`<command>` `` / `@skill:<name>`）。
 - 差分適用（`ga` / `gA`）と `show_diff_for_block` は変えない。補完は入力ペインだけに閉じる。
 - 出力ペインの仕様、Deno / プロトコル。
 - プラグイン依存なし（Neovim 標準の `omnifunc` と `getcompletion` だけを使う）。
@@ -38,14 +39,16 @@
 | --- | --- | --- | --- |
 | command | バッファの 1 行目で、カーソル前が `^%s*/%S*$` に一致する | `/` の直後 | コマンド名（`/` なし） |
 | file | カーソル前の末尾の単語が `@file:...` に一致する | `@file:` の直後 | cwd のファイルパス |
-| token | カーソル前の末尾のトークンが `@buf` / `@bufs` / `@sel` / `@diag` / `@file:` / `@cmd:` のいずれかの接頭辞である（例: `@bu` は `@buf` / `@bufs` の接頭辞。`@` が行頭または空白の直後） | `@` の位置 | `@` を含む 6 種類のトークン |
+| skill | カーソル前の末尾の単語が `@skill:...` に一致する | `@skill:` の直後 | 有効なスキルのディレクトリ名 |
+| token | カーソル前の末尾のトークンが `@buf` / `@bufs` / `@sel` / `@diag` / `@file:` / `@cmd:` / `@skill:` のいずれかの接頭辞である（例: `@bu` は `@buf` / `@bufs` の接頭辞。`@` が行頭または空白の直後） | `@` の位置 | `@` を含む 7 種類のトークン |
 | none | 上記以外 | — | 候補なし（`findstart` で `-3`） |
 
 - command は 1 行目だけを対象にする。`M.send` はプロンプト全体の先頭の空白を trim してから `commands.handle` に渡すため、行頭に空白があっても `/` コマンドとして扱われる。補完も同じく先頭の空白を許す。
 - token / file は複数行のどこでも対象にする。`extract_tokens` はプロンプト全体を走査するため。
 - `@` が単語の途中（例: `foo@bar`）にある場合は token としない。補完は行頭または空白の直後の `@` だけを対象にする。
 - file は token より先に判定する。`@file:` は file として扱い、token の候補を出さない。
-- `@cmd:` の後ろ（バッククォート形式のコマンド本文）は補完しない。外部コマンド名の一覧をプラグインは持たないため。`@cmd:` より長い入力（例: `@cmd:g`）は 6 種の接頭辞ではないため token ではなく none にする。
+- skill も token より先に判定する。`@skill:` は skill として扱い、token の候補を出さない。
+- `@cmd:` の後ろ（バッククォート形式のコマンド本文）は補完しない。外部コマンド名の一覧をプラグインは持たないため。`@cmd:` より長い入力（例: `@cmd:g`）は 7 種の接頭辞ではないため token ではなく none にする。
 
 分類の例:
 
@@ -53,11 +56,14 @@
 | --- | --- | --- | --- |
 | `/` | command | 1 | `clear`, `compact`, `model`, ... |
 | `/re` | command | 1 | `retry` |
-| `@` | token | 0 | `@buf`, `@bufs`, `@sel`, `@diag`, `@file:`, `@cmd:` |
+| `@` | token | 0 | `@buf`, `@bufs`, `@sel`, `@diag`, `@file:`, `@cmd:`, `@skill:` |
 | `@bu` | token | 0 | `@buf`, `@bufs` |
 | `@fi` | token | 0 | `@file:` |
+| `@sk` | token | 0 | `@skill:` |
 | `@file:` | file | 6 | cwd のファイル / ディレクトリ |
 | `@file:lua/ai-` | file | 6 | `lua/ai-chat/` など |
+| `@skill:` | skill | 7 | `pdf`, `deploy` など（有効なスキル名） |
+| `@skill:pd` | skill | 7 | `pdf` |
 | `@cmd:` | token | 0 | `@cmd:` |
 | `@cmd:g` | none | — | なし |
 | `foo @bu` | token | 4 | `@buf`, `@bufs` |
@@ -75,7 +81,7 @@
 
 #### `@` トークン
 
-- 6 種類を固定の順で返す: `@buf`、`@bufs`、`@sel`、`@diag`、`@file:`、`@cmd:`。
+- 7 種類を固定の順で返す: `@buf`、`@bufs`、`@sel`、`@diag`、`@file:`、`@cmd:`、`@skill:`。
 - `prefix` で前方一致するものだけを返す。
 - 開始位置は `@` の位置。候補は `@` を含む。
 
@@ -87,6 +93,12 @@
 - 候補は `@file:` の後ろを置き換える形で返す（開始位置は `@file:` の直後）。
 - cwd は Neovim のカレントディレクトリ。`wildignore` などの既存設定は変更しない。
 
+#### `@skill:` の名前
+
+- `skills.valid_names(cwd)` が返す有効なスキルのディレクトリ名を、`prefix`（`@skill:` の後ろ）で前方一致するものだけ返す。
+- 空白を含む名前と空文字は除外する（`extract_tokens` が `@skill:(%S+)` で解析するため）。
+- 開始位置は `@skill:` の直後。順序は `skills.scan` の名前順。
+
 ### 候補がない場合
 
 - `findstart` の段階で文脈が none なら `-3` を返す。`-3` は補完を中止し、ポップアップもメッセージも出さない。
@@ -95,7 +107,7 @@
 
 ### 既存の解析との整合
 
-- 補完する `@` トークンは `extract_tokens` が認識する 6 種類と一致させる。新しいトークン種別は追加しない。
+- 補完する `@` トークンは `extract_tokens` が認識する 7 種類と一致させる。新しいトークン種別は追加しない。
 - 補完で挿入されたトークンは、送信時に `extract_tokens` が同じ意味で解析できる形にする（`@file:` の後ろに空白を入れない、`@cmd:` の後ろにバッククォートを自動挿入しない）。
 - `/` コマンドは `commands.handle` が解析する `^/(%S+)` の形に一致させる。
 - 補完は入力バッファのテキストを置き換えるだけで、送信内容の組み立て（スティッキー、`@` 展開）は変更しない。
@@ -119,7 +131,7 @@
 
 | ファイル | 変更内容 |
 | --- | --- |
-| `lua/ai-chat/completion.lua`（新規） | `classify(before, is_first_line)`、`candidates(kind, prefix, deps)`、`omnifunc(findstart, base)` を追加する。`deps` は `command_names` と `file_complete` を受け取り、テストで差し替えられるようにする。 |
+| `lua/ai-chat/completion.lua`（新規） | `classify(before, is_first_line)`、`candidates(kind, prefix, deps)`、`omnifunc(findstart, base)` を追加する。`deps` は `command_names` / `file_complete` / `skill_names` を受け取り、テストで差し替えられるようにする。 |
 | `lua/ai-chat/commands.lua` | `M.names()` を追加する（`handlers` のキーを昇順で返す）。 |
 | `lua/ai-chat/chat.lua` | `M.open` で入力バッファの `omnifunc` と、`<C-x><C-o>` のバッファローカル noremap を設定する。既存のキーマップは変更しない。 |
 | `lua/ai-chat/init.lua` | 変更なし（`omnifunc` はモジュールパスで参照する）。 |
@@ -140,7 +152,7 @@
 
 - 起動は `omnifunc` + `<C-x><C-o>`。`<C-x><C-o>` のバッファローカル固定以外の独自キーマップ、自動ポップアップ、インサートモード以外の起動は追加しない。
 - コマンド候補は `commands.names()` から生成する。ハードコードしない（新しいコマンドが自動的に候補へ入る）。
-- `@` 候補は既存の 6 種類だけ。あいまい一致、説明文の表示、引数候補は提供しない。
+- `@` 候補は既存の 7 種類だけ（`@skill:` を含む）。あいまい一致、説明文の表示、引数候補は提供しない。
 - `@file:` のパス補完は `getcompletion(prefix, "file")` を使い、空白を含むパスを除外する。`@file:(%S+)` の解析と整合させるため。
 - 候補がないときは、`findstart` の none は `-3`、候補列挙 0 件は `{}` を返し、ポップアップを出さない。候補段階の 0 件では Neovim が既定の `shortmess` に従って `Pattern not found` を表示する。プラグイン自身はメッセージを出さず、`shortmess` も変更しない。
 - 補完の表示状態は Neovim が管理し、プラグインは独自の補完状態を持たない。
