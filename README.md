@@ -1,41 +1,30 @@
 # simple-ai-chat.nvim
 
 A minimal, zero-dependency AI chat plugin for Neovim that talks to the
-Anthropic Claude API (and Anthropic-compatible endpoints such as DeepSeek). UI
-and keybindings are written in Lua. API communication
-is handled by a Deno script spawned per request via `jobstart()`. No Neovim
-plugin dependencies.
+Anthropic Claude API (and Anthropic-compatible endpoints such as DeepSeek).
+UI and keybindings are written in Lua; API communication is handled by a Deno
+script spawned per request via `jobstart()`. No Neovim plugin dependencies.
 
 ## Features
 
 - Two-pane chat window (output + input) with streaming responses
-- Context tokens for injecting code into prompts: `@buf`, `@bufs`, `@sel`, `@file:<path>` (with glob), `@tree`, `@tree:<dir>`, `@grep:<pattern>`, `@diag`, `` @cmd:`<command>` ``, `@skill:<name>`
-- Sticky context pinned across the session (shown in the input pane's winbar)
-- Slash commands: `/clear`, `/quit`, `/pin`, `/unpin`, `/model`, `/system`, `/retry`, `/compact`, `/skills`, `/workflow`
-- Skills from Claude Code skill directories (`~/.claude/skills`, `.claude/skills`) via `@skill:<name>`, with a skill index in normal-chat system prompts
-- `/model` with no arguments shows the current model (session override or configured default)
-- `/retry` regenerates the last request without duplicating history; `/retry <text>` replaces the prompt
-- `/compact` summarizes the conversation and carries the summary into later requests
-- Workflows: run a plan → implement → review → fix loop with multiple personas
-  (`/workflow`), with transitions decided by the plugin, not the AI
-- Workflow progress HUD in the output winbar, an exit summary with diff
-  candidates, and `R` to resume an aborted workflow from the held state
-- Diff-and-apply for AI-generated code blocks, with SEARCH/REPLACE patch format
-- Per-pair diff review with `gH` (adopt/reject each SEARCH/REPLACE pair)
-- Completion in the input pane via `<C-x><C-o>` (`/` commands, `@` tokens, `@file:` paths, `@tree:` directories, `@skill:` names; no candidates after `@grep:`)
-- LSP diagnostics integration (Neovim builtin LSP + coc.nvim)
-- Per-model provider routing: switch between Claude and Anthropic-compatible
-  endpoints (e.g. DeepSeek) with `/model`
-- Automatic `~/.claude/CLAUDE.md` / `CLAUDE.md` / `.claude/CLAUDE.md` loading (with `@import` expansion) as system prompt
-- Visual selection via `<leader>ac` automatically populates `@sel`
+- Explicit context tokens: `@buf`, `@bufs`, `@sel`, `@file:`, `@tree`, `@grep:`, `@diag`, `@cmd:`, `@skill:`
+- Sticky context pinned across the session
+- Diff-and-apply for AI-generated code (SEARCH/REPLACE), with per-pair review (`gH`)
+- Slash commands: `/retry`, `/compact`, `/model`, `/skills`, `/workflow`, ...
+- Workflows: a plan → implement → review → fix loop with multiple personas,
+  where the plugin (not the AI) decides transitions
+- Skills (`SKILL.md`) via `@skill:<name>`
+- Input completion with `<C-x><C-o>`
+- Per-model provider routing (Claude / DeepSeek / other Anthropic-compatible endpoints)
+- Automatic `CLAUDE.md` loading with `@import` expansion
 
 ## Requirements
 
 - Neovim >= 0.9
 - [Deno](https://deno.com/) >= 1.40 on `PATH`
 - `ANTHROPIC_API_KEY` environment variable
-- API key environment variable for each additional provider (e.g.
-  `DEEPSEEK_API_KEY`), if used
+- API key environment variable for each additional provider (e.g. `DEEPSEEK_API_KEY`), if used
 
 ## Installation
 
@@ -46,259 +35,219 @@ With [lazy.nvim](https://github.com/folke/lazy.nvim):
   "h10hUI/simple-ai-chat.nvim",
   lazy = false,
   config = function()
-    require("ai-chat").setup({
-      -- defaults shown; everything is optional
-      model = "claude-sonnet-4-6",
-      max_tokens = 8096,
-      -- Route models to other Anthropic-compatible endpoints (default: none)
-      providers = {
-        -- {
-        --   match = "^deepseek",
-        --   base_url = "https://api.deepseek.com/anthropic",
-        --   api_key_env = "DEEPSEEK_API_KEY",
-        -- },
-      },
-      window = {
-        width = 0.4,
-        input_height = 5,
-        side = "left",
-      },
-    })
+    require("ai-chat").setup({})
   end,
 }
 ```
 
-On first run, the Deno script will fetch its npm dependencies automatically.
+Without lazy.nvim, add the plugin to your `runtimepath` and call
+`require("ai-chat").setup({})`. On first run, the Deno script fetches its npm
+dependencies automatically.
 
-### Providers
+## Configuration
 
-Each `providers` entry has:
-
-| Field | Description |
-| --- | --- |
-| `match` | Lua pattern tested against the model name |
-| `base_url` | Anthropic-compatible endpoint URL |
-| `api_key_env` | Name of the environment variable holding the API key |
-
-Entries are evaluated in order and the first match wins. A model that matches
-no entry is sent to Anthropic (`api.anthropic.com`) as before. The model name
-is the one currently in effect, including changes made with `/model`.
-
-For a matching provider, the Deno process is started with `--allow-net` limited
-to the `base_url` host, and `ANTHROPIC_BASE_URL` / `ANTHROPIC_API_KEY` are set
-for that process only. If `api_key_env` is unset or empty, the request is
-aborted with an error (your `ANTHROPIC_API_KEY` is never sent to the provider).
-
-Example with DeepSeek:
+`setup()` is optional; defaults are shown below.
 
 ```lua
 require("ai-chat").setup({
-  providers = {
-    {
-      match = "^deepseek",
-      base_url = "https://api.deepseek.com/anthropic",
-      api_key_env = "DEEPSEEK_API_KEY",
-    },
+  model = "claude-sonnet-4-6", -- default model (change per session with /model)
+  max_tokens = 8096,           -- max output tokens per request
+  window = {
+    width = 0.4,               -- fraction of the editor width
+    input_height = 5,          -- input pane height (lines)
+    side = "left",
   },
+  -- Route models to other Anthropic-compatible endpoints (see Providers)
+  providers = {
+    -- { match = "^deepseek", base_url = "https://api.deepseek.com/anthropic", api_key_env = "DEEPSEEK_API_KEY" },
+  },
+  -- Extra workflows for /workflow (see Workflows)
+  workflows = {},
+  deno_script = nil,           -- nil: use the plugin's deno/main.ts
 })
 ```
 
-```text
-/model deepseek-flash
-/model deepseek-v4-pro
-/model claude-sonnet-4-6   ← back to Anthropic
-```
+## Quick start
 
-Notes:
-
-- Do not point `ANTHROPIC_BASE_URL` at a provider in your shell; it would also
-  redirect other tools such as Claude Code. Keep the endpoint in `providers`
-  and only export the provider's API key.
-- `/clear` keeps the session model, so the provider keeps following the model
-  set with `/model` until the chat is closed.
-- DeepSeek models may spend tokens on thinking before the answer, so a very
-  small `max_tokens` can yield an empty reply.
+1. Press `<leader>ac` to open the chat. Type in the lower pane and send with `<CR>` (normal mode) or `<C-CR>` (insert mode).
+2. Attach context with `@` tokens: `@buf explain this code`, `@file:src/main.ts find the bug`.
+3. When Claude returns a code block, press `ga` on it in the output pane to review the diff and apply it.
+4. `<leader>aq` closes the chat.
 
 ## Usage
 
-### Global keymaps
+### Keymaps
+
+**Global**
 
 | Key | Action |
 | --- | --- |
 | `<leader>ac` | Open chat / toggle focus between panes |
-| `<leader>ac` (visual) | Open chat with selection pre-loaded as `@sel` |
+| `<leader>ac` (visual) | Open chat with the selection as `@sel` |
 | `<leader>aq` | Close chat |
 
 User commands: `:AiChatOpen`, `:AiChatClose`, `:AiChatToggle`.
 
-### Output pane keymaps
+**Output pane**
 
 | Key | Action |
 | --- | --- |
 | `i` | Focus input pane |
 | `<C-c>` | Stop streaming |
-| `gp` | Pin the `@token` under cursor to sticky context |
-| `ga` | Apply diff for code block at cursor |
-| `gA` | Apply all code blocks sequentially |
-| `gH` | Review each SEARCH/REPLACE pair at cursor (adopt `<CR>` / reject `q`) |
-| `gy` | Yank code block at cursor |
-| `]]` / `[[` | Jump to next/previous code block |
-| `R` | Resume an aborted workflow from the held state |
+| `gp` | Pin the `@token` under the cursor |
+| `ga` | Apply the code block at the cursor (diff) |
+| `gA` | Apply all code blocks, one after another |
+| `gH` | Review each SEARCH/REPLACE pair (adopt `<CR>` / reject `q`) |
+| `gy` | Yank the code block |
+| `]]` / `[[` | Next / previous code block |
+| `R` | Resume an aborted workflow |
 
-The output pane's `R` is buffer-local; it does nothing unless the last workflow
-ended with `ABORT`. It never re-expands `@` context, re-runs `@cmd`, or re-reads
-the workflow definition.
-
-### Input pane keymaps
+**Input pane**
 
 | Key | Mode | Action |
 | --- | --- | --- |
 | `<CR>` | normal | Send |
 | `<C-CR>` | insert | Send |
 | `<C-c>` | normal/insert | Stop streaming |
-| `<Esc>` | normal | Focus output pane |
-| `<C-j>` | normal | Focus output pane |
+| `<Esc>` / `<C-j>` | normal | Focus output pane |
 | `<Up>` / `<Down>` | normal | Prompt history |
-| `<C-x><C-o>` | insert | Complete `/` commands, `@` tokens, `@file:` paths, `@tree:` directories, and `@skill:` names (none after `@grep:`) |
+| `<C-x><C-o>` | insert | Complete (see below) |
 
-Completion is provided through the input buffer's `omnifunc`. `<C-x><C-o>` is
-pinned with a buffer-local `noremap` in the input pane, so global insert-mode
-mappings (for example fzf-complete) cannot take it over; there is no other
-extra keymap and no automatic popup. At the start of the first line, `/` offers
-the slash command names. At a token boundary, `@` offers `@buf`, `@bufs`,
-`@sel`, `@diag`, `@file:`, `@tree`, `@grep:`, `@cmd:`, and `@skill:`. After
-`@file:` it completes file paths (including glob input) from the current
-directory; after `@tree:` it completes directory paths; after `@skill:` it
-completes the names of valid skills; after `@grep:` it offers nothing. See
-[.claude/docs/input-completion-spec.md](.claude/docs/input-completion-spec.md).
+### Completion
+
+`<C-x><C-o>` completes:
+
+| At | Candidates |
+| --- | --- |
+| start of the first line `/` | slash command names |
+| `@` | the nine token names |
+| `@file:` | file paths (glob input is kept) |
+| `@tree:` | directories |
+| `@skill:` | valid skill names |
+| `@grep:` / `@cmd:` | none |
+
+It uses the buffer's `omnifunc`; `<C-x><C-o>` is pinned buffer-locally so global
+mappings (e.g. fzf-complete) cannot take it over. There is no automatic popup.
+See [input-completion-spec.md](.claude/docs/input-completion-spec.md).
 
 ### Context tokens
 
-Reference these `@` tokens in your prompt and they are expanded into the
-message sent to Claude:
+Reference `@` tokens in your prompt; they are expanded into the message.
 
-| Token | Content |
-| --- | --- |
-| `@buf` | The buffer focused before opening chat |
-| `@bufs` | All loaded regular buffers (visible or hidden) |
-| `@sel` | Last visual selection (auto-populated when chat is opened from visual mode) |
-| `@file:<path>` | Contents of the given file. With `*`, `?`, `[...]`, or `{...}`, expands as a glob (files only) |
-| `@tree` / `@tree:<dir>` | Sorted file list of the working directory or a cwd-relative subdirectory (git-aware, `.gitignore` respected) |
-| `@grep:<pattern>` | Search results from the working directory using POSIX extended regular expressions |
-| `@diag` | LSP diagnostics of the original buffer (Neovim builtin LSP + coc.nvim) |
-| `` @cmd:`<command>` `` | Output of an external command (run via `sh -c`, 10s timeout; not pinnable) |
-| `@skill:<name>` | Body of `~/.claude/skills/<name>/SKILL.md` or `<cwd>/.claude/skills/<name>/SKILL.md` (front matter stripped) |
-
-Example:
+| Token | Content | Pin |
+| --- | --- | --- |
+| `@buf` | The buffer focused before opening chat | ✓ |
+| `@bufs` | All loaded regular buffers | ✓ |
+| `@sel` | Last visual selection (auto-set when opened from visual mode) | ✓ |
+| `@file:<path>` | File contents. With `*` `?` `[...]` `{...}`: glob (files only, 20 files / 200 KB max) | ✓ |
+| `@tree` / `@tree:<dir>` | File list of the working directory or a subdirectory (git-aware) | ✓ |
+| `@grep:<pattern>` | Search results (POSIX extended regex; no spaces in the pattern) | ✓ |
+| `@diag` | LSP diagnostics of the original buffer (builtin LSP + coc.nvim) | ✓ |
+| `` @cmd:`<command>` `` | Output of an external command (`sh -c`) | ✗ |
+| `@skill:<name>` | Body of a skill's `SKILL.md` | ✓ |
 
 ```
 @diag fix all the errors please
 @file:lua/ai-chat/*.lua explain how these modules fit together
-@tree:doc list the documentation
+@tree:lua list the modules
 @grep:build_user_content where is this used?
 @cmd:`git diff --staged` write a commit message for this
 @skill:pdf summarize this PDF
 ```
 
-`@cmd` runs the command with `sh -c` in Neovim's cwd when you send the prompt
-and attaches its stdout/stderr (a non-zero exit code is noted). The output is
-also shown in the output pane right after your prompt. It times out after 10
-seconds and is truncated at 100,000 bytes. Use backticks when the command
-contains spaces; a bare `@cmd:ls` also works. `@cmd` cannot be pinned, because
-pinned tokens would re-run on every send.
+- All expansion happens when you send. `@cmd` / `@tree` / `@grep:` results are
+  also shown in the output pane.
+- `@cmd`, `@tree` and `@grep:` stop after 10 seconds (`[timeout after 10s]`).
+  Output limits: `@cmd` 100 KB, `@tree` 2,000 entries / 100 KB, `@grep:` 500 lines / 100 KB.
+- `@cmd` cannot be pinned (it would re-run on every send).
+- The AI never runs commands or explores the filesystem itself. It asks you to
+  include `` @cmd:`...` ``, `@tree` or `@grep:` when it needs that information.
 
-`@file:` with glob syntax expands in path order (files only, directories
-skipped) and attaches each matching file whole. It caps at 20 files / 200 KB
-and appends `[truncated: N file(s) omitted]`; no match yields
-`[Error: no files match: <pattern>]`. Single paths keep the original behavior.
-See [.claude/docs/file-glob-spec.md](.claude/docs/file-glob-spec.md).
-
-`@tree` lists files under the working directory and `@tree:<dir>` under a
-cwd-relative subdirectory. Inside a git repository it uses `git ls-files`
-(tracked plus untracked non-ignored files); otherwise it walks directories
-with `.git` and `node_modules` excluded. The list is flat and path-sorted, caps
-at 2,000 entries / 100 KB, and prints `(no files)` when empty.
-`@grep:<pattern>` searches the working directory as POSIX extended regular
-expressions (`git grep` inside repositories, falling back to `grep`), prints
-matches, and prints `(no matches)` when empty. Both stop after 10 seconds and
-append `[timeout after 10s]`; their results also appear in the output pane.
-`@tree` / `@grep:` can be pinned; `@cmd` cannot. See
-[.claude/docs/tree-grep-context-spec.md](.claude/docs/tree-grep-context-spec.md).
-
-The AI never runs commands or explores the filesystem itself. The built-in
-system prompt tells it to ask you to include `` @cmd:`...` ``, `@tree`, or
-`@grep:<pattern>` when it needs command output, a file list, or search
-results.
-
-### Skills
-
-Skills are read from `~/.claude/skills/<name>/SKILL.md` (personal) and
-`<cwd>/.claude/skills/<name>/SKILL.md` (project), one level deep. A skill is
-valid when its front matter has a non-empty `name` and `description`. The token
-key is the directory name; personal skills win over project skills with the
-same name (an invalid personal skill falls back to a valid project one).
-
-`@skill:<name>` expands the skill body (front matter excluded) into a
-`<context @skill:name>` block. Unknown or invalid names produce an
-`[Error: ...]` marker and the prompt is still sent. Duplicate tokens expand
-once. Skill bodies are never added automatically.
-
-When at least one valid skill exists, normal-chat requests get an
-`## 利用可能なスキル` index (names, descriptions, and how to ask for
-`@skill:<name>`) in the system prompt. Workflow steps and `/compact`
-summarization never receive it. `/skills` lists the available skills with
-their source (and flags same-name conflicts). See
-[.claude/docs/skills-spec.md](.claude/docs/skills-spec.md).
+Details: [cmd-context-spec.md](.claude/docs/cmd-context-spec.md),
+[file-glob-spec.md](.claude/docs/file-glob-spec.md),
+[tree-grep-context-spec.md](.claude/docs/tree-grep-context-spec.md).
 
 ### Sticky context
 
-Tokens can be pinned to apply automatically on every send. Pinned tokens are
-shown on the winbar above the input pane (e.g. `📌 @buf @diag`). Tokens
-already present in the prompt body are not duplicated.
+Pinned tokens are attached to every send and shown in the input pane's winbar
+(e.g. `📌 @buf @diag`). Tokens already in the prompt are not duplicated. They
+last for the session (reset when the chat is closed).
 
-- `/pin @buf @diag` — add
-- `/unpin @buf` — remove one
-- `/unpin` — clear all
-- `gp` (output pane) — pin the token under cursor
+| Action | How |
+| --- | --- |
+| Add | `/pin @buf @diag`, or `gp` on a token in the output pane |
+| Remove one | `/unpin @buf` |
+| Clear all | `/unpin` |
 
 ### Slash commands
 
-Type these in the input pane:
-
 | Command | Action |
 | --- | --- |
-| `/clear` | Clear conversation history and summary (output pane keeps its log) |
+| `/clear` | Clear conversation history, summary and workflow state (the output log stays) |
 | `/quit` | Close chat |
 | `/pin <tokens...>` | Add tokens to sticky context |
-| `/unpin [tokens...]` | Remove (or clear all if no args) |
-| `/model [name]` | Switch model for the session (no arguments: show the current model) |
-| `/system <text>` | Append additional system prompt for the session |
+| `/unpin [tokens...]` | Remove tokens (all if none given) |
+| `/model [name]` | Switch the session model; without a name, show the current one |
+| `/system <text>` | Set an extra system prompt for the session |
 | `/retry [text]` | Regenerate the last request; with `text`, replace the last prompt |
-| `/compact` | Summarize the conversation and continue with that summary |
+| `/compact` | Summarize the conversation and continue with the summary |
 | `/skills` | List available skills with their source (personal / project) |
-| `/workflow [name] <task>` | Run a workflow (see below). Without arguments, list workflows |
+| `/workflow [name] <task>` | Run a workflow; without arguments, list workflows |
 
-`/retry` re-sends the stored user message without duplicating it in the
-history; the previous assistant reply is replaced. `/retry <text>` trims `text`
-and sends it through the normal path (sticky context and `@` expansion run
-again), replacing the last user message. If there is no previous request, it
-prints `[ERROR] /retry: no previous request`. While a request or workflow is
-running, `/retry` is ignored like any other send.
+- **`/retry`** re-sends the stored prompt without re-expanding `@` tokens or
+  re-running `@cmd`, and replaces the last reply. `/retry <text>` goes through
+  the normal path (sticky + `@` expansion run again). See [retry-spec.md](.claude/docs/retry-spec.md).
+- **`/compact`** summarizes the history, clears it, and adds the summary to
+  later normal-chat / `/retry` requests. Workflow steps never get it.
+  See [compact-spec.md](.claude/docs/compact-spec.md).
+- While a request or workflow is running, `/retry` and `/compact` are ignored like any send.
 
-`/compact` asks the model to summarize the current conversation with a
-dedicated system prompt. On success it stores the summary, clears the
-conversation history, and later normal-chat / `/retry` requests include it as
-`## これまでの会話の要約`. Workflow steps never receive the summary. An empty
-summary, extra arguments, or an empty history produce an error. `/clear` drops
-the summary too. See [.claude/docs/retry-spec.md](.claude/docs/retry-spec.md) and
-[.claude/docs/compact-spec.md](.claude/docs/compact-spec.md).
+## Advanced
+
+### Providers
+
+Each `providers` entry has `match` (Lua pattern tested against the model
+name), `base_url` (Anthropic-compatible endpoint) and `api_key_env` (name of the
+environment variable holding the key).
+
+- The first matching entry wins. No match → Anthropic (`api.anthropic.com`).
+- The model name is the one in effect, including changes made with `/model`.
+- The provider's key is passed to the Deno process only. If `api_key_env` is
+  unset, the request fails; your `ANTHROPIC_API_KEY` is never sent to the provider.
+
+```text
+/model deepseek-flash
+/model claude-sonnet-4-6   ← back to Anthropic
+```
+
+Notes:
+
+- Do not point `ANTHROPIC_BASE_URL` at a provider in your shell (it would also
+  redirect tools such as Claude Code). Keep the endpoint in `providers`.
+- `/clear` keeps the session model; it resets when the chat is closed.
+- DeepSeek models may think before answering, so a very small `max_tokens` can
+  yield an empty reply.
+
+See [deepseek-provider-spec.md](.claude/docs/deepseek-provider-spec.md).
+
+### Skills
+
+`@skill:<name>` expands the body of a Claude Code skill. Skills are never
+triggered automatically.
+
+- Sources (one level deep): `~/.claude/skills/<name>/SKILL.md` (personal) and
+  `<cwd>/.claude/skills/<name>/SKILL.md` (project). Personal wins on a name clash.
+- A skill is valid when its front matter has a non-empty `name` and `description`.
+- Normal-chat requests include an index of valid skills in the system prompt.
+  Workflow steps and `/compact` do not.
+
+See [skills-spec.md](.claude/docs/skills-spec.md).
 
 ### Workflows
 
-`/workflow` runs a sequence of steps, each one an independent request with its
-own persona. The built-in `default` workflow is
-plan → implement → review → (fix → review)…, ending when the reviewer
-approves or `max_steps` (default 10) is reached.
+`/workflow` runs a sequence of steps; each is an independent request with its
+own persona. The built-in `default` is plan → implement → review → (fix → review)…
+until the reviewer approves or `max_steps` (default 10) is reached.
 
 ```
 /workflow @file:lua/ai-chat/job.lua add a timeout
@@ -306,44 +255,39 @@ approves or `max_steps` (default 10) is reached.
 /workflow @cmd:`git diff` @cmd:`deno task test` fix the failing test
 ```
 
-- If the first word matches a workflow name it selects that workflow;
-  otherwise the whole text is the task for `default`.
-- `@` context tokens (including `@cmd`, `@tree`, and `@grep:`) and sticky
-  context are expanded once, when the workflow starts. The AI cannot run
-  commands or explore during a workflow, so put any command output, file
-  lists, or search results it needs in the task (for example
-  `` @cmd:`git diff` ``, `@tree`, or `@grep:<pattern>`).
-- Transitions are decided by the plugin: a step with `rules` must end with a
-  marker line such as `[APPROVE]` / `[REJECT]`. A missing or unknown marker
-  aborts the workflow.
-- Press `<C-c>` to stop. Edits are never applied automatically: use `ga` /
-  `gA`. After a workflow, `gA` only applies the blocks from the last step that
-  produced edits, so superseded blocks from earlier iterations are skipped.
-- While it runs, the output pane's winbar shows
-  `▶ <workflow> · <step> · <n>/<max> · <MM:SS> · usage ...`. It ends as
-  `✓ COMPLETE · <n> steps · <MM:SS>` or `✗ ABORT (<reason>)` and stays there
-  until the next `/workflow`, `/clear`, or closing the chat. Hiding and
-  re-showing the output pane restores it.
-- When it ends, a summary is appended: the result and reason, the last rule
-  marker, elapsed time and cumulative usage, and the diff candidates
-  (`適用候補`) with their target files plus a `gA` hint. If there are candidates
-  and the current window is one of the chat panes, the `gA` review queue opens;
-  if you are elsewhere you only get a notification. Nothing is applied
-  automatically.
-- Press `R` in the output pane to resume an `ABORT`ed workflow from the held
-  state. API errors, user stops, and missing/unknown markers retry the failed
-  step; `max_steps` asks for a new limit (default: current + 10) and continues
-  from the next unexecuted step. The held state survives normal chat sends and
-  is discarded by the next `/workflow`, `/clear`, or closing the chat.
+- If the first word is a workflow name, that workflow is used; otherwise the
+  whole text is the task for `default`.
+- `@` tokens and sticky context are expanded **once**, at the start. The AI
+  cannot run commands during a workflow, so put what it needs in the task.
+- Transitions are decided by the plugin: a step with `rules` ends with a marker
+  line such as `[APPROVE]` / `[REJECT]`; a missing or unknown marker aborts.
+- `<C-c>` stops it. Edits are **never applied automatically**; use `ga` / `gA`.
+  After a workflow, `gA` covers only the blocks from the last editing step.
 
-Define workflows globally in `setup()` or per project in
-`<cwd>/.ai-chat/workflows.lua`. Project definitions override global ones, which
-override the built-in `default`, by name (a workflow is replaced as a whole).
-The project file is loaded through `vim.secure.read()`, so Neovim asks you to
-trust it first.
+**Progress and results**
+
+| What | Where |
+| --- | --- |
+| Progress | Output winbar: `▶ <workflow> · <step> · <n>/<max> · <MM:SS> · usage ...` |
+| Result | `✓ COMPLETE · <n> steps · <MM:SS>` or `✗ ABORT (<reason>)` |
+| Summary | Appended on exit: result, last marker, time, usage, diff candidates |
+| Review | If there are candidates and you are in a chat pane, the `gA` queue opens |
+| Resume | `R` in the output pane after an `ABORT` |
+
+`R` retries the failed step (API error, stop, bad marker). For `max_steps` it
+asks for a new limit (default: current + 10) and continues with the next step.
+It never re-expands `@` tokens, re-runs `@cmd`, or reloads definitions. The held
+state is dropped by the next `/workflow`, `/clear`, or closing the chat.
+
+**Defining workflows**
+
+Define them in `setup({ workflows = ... })` or per project in
+`<cwd>/.ai-chat/workflows.lua`. Priority: project > global > built-in `default`
+(a same-name workflow is replaced as a whole). The project file goes through
+`vim.secure.read()`, so Neovim asks you to trust it first.
 
 ```lua
--- <project>/.ai-chat/workflows.lua  (or `workflows = { ... }` in setup())
+-- <project>/.ai-chat/workflows.lua
 return {
   review = {
     max_steps = 4,
@@ -354,16 +298,18 @@ return {
 }
 ```
 
-Step fields: `name`, `persona`, `instruction` (required); `model`, `rules`
-(`{ marker = "APPROVE", next = "COMPLETE" }`), `next`, `edits` (optional).
-`instruction` can use `{task}`, `{previous_response}`, `{last_edit}` (output of
-the latest `edits = true` step) and `{iteration}`. `next` / rule targets are a
-step name, `COMPLETE` or `ABORT`. See [.claude/docs/workflow-spec.md](.claude/docs/workflow-spec.md).
+| Step field | |
+| --- | --- |
+| `name`, `persona`, `instruction` | required |
+| `model`, `rules`, `next`, `edits` | optional (`rules`: `{ marker = "APPROVE", next = "COMPLETE" }`) |
+
+`instruction` may use `{task}`, `{previous_response}`, `{last_edit}`,
+`{edit_check}` and `{iteration}`. `next` and rule targets are a step name,
+`COMPLETE` or `ABORT`. See [workflow-spec.md](.claude/docs/workflow-spec.md).
 
 ### Diff and apply
 
-The plugin sends a built-in system prompt that instructs Claude to return
-code edits as SEARCH/REPLACE blocks:
+The built-in system prompt tells Claude to return edits as SEARCH/REPLACE blocks:
 
 ````
 ```typescript:src/foo.ts
@@ -375,46 +321,33 @@ const x = 2;
 ```
 ````
 
-A code block without SEARCH/REPLACE markers is treated as a whole-file
-replacement. Multiple SEARCH/REPLACE pairs can live inside a single code
-block.
+- A block may hold several pairs. A block without markers replaces the whole file.
+- A target path that does not exist is created (with parent directories) on apply.
 
-When you press `ga` on a code block, a new tab opens with a vimdiff view:
-left = current file, right = result after applying the patch. Edit the right
-pane to selectively reject hunks (`do` pulls from the left, undoing that
-change), then press `<CR>` to commit. Press `q` to cancel. Use `]]` / `[[` to
-jump between hunks inside the diff tab as well.
+| Key | Behavior |
+| --- | --- |
+| `ga` | Opens a vimdiff tab (left: current, right: result). Edit the right side to drop hunks, `<CR>` applies, `q` cancels, `]]` / `[[` jump between hunks |
+| `gA` | The same, for every block in turn |
+| `gH` | One tab per SEARCH/REPLACE pair: `<CR>` adopts, `q` rejects. Nothing is written until all pairs are decided, and the file is written once |
 
-If the code block targets a path that does not exist, the file (and its
-parent directories) is created on apply.
-
-With `gH` on a block that contains multiple SEARCH/REPLACE pairs, each pair is
-shown in its own vimdiff tab in order. Press `<CR>` to adopt the pair or `q` to
-reject it; `]]` / `[[` move between hunks. A pair whose SEARCH text is not
-found is rejected and the review continues. Structural marker errors abort
-before any tab opens. Nothing is written until all pairs are decided, and the
-file is written once only if at least one pair was adopted. Closing a tab by
-any means other than `<CR>` / `q` aborts without writing. `ga` / `gA` are
-unchanged. Blocks without SEARCH/REPLACE markers fall back to the `ga`
-whole-file diff. See [.claude/docs/hunk-apply-spec.md](.claude/docs/hunk-apply-spec.md).
+See [hunk-apply-spec.md](.claude/docs/hunk-apply-spec.md).
 
 ### CLAUDE.md auto-loading
 
-On each send, the following are appended to the system prompt (before any
-`/system` text):
+On every send, these are added to the system prompt (before any `/system` text):
 
 1. `~/.claude/CLAUDE.md` (user-global)
 2. `<cwd>/CLAUDE.md`, or `<cwd>/.claude/CLAUDE.md` if the former is absent
 
-Parent-directory CLAUDE.md files are not loaded. `@path` imports inside
-CLAUDE.md are expanded recursively (max depth 5): paths are relative to the
-importing file, `~/` and absolute paths work, and `@...` inside code spans /
-fenced blocks is left alone. Missing files and circular imports are left as-is.
-Other files under `.claude/` are only loaded when imported this way.
+- Parent-directory files are not loaded.
+- `@path` imports inside CLAUDE.md are expanded recursively (max depth 5).
+  Paths are relative to the importing file; `~/` and absolute paths work;
+  code spans / fenced blocks are left alone; missing files and cycles are left as-is.
+- Other files under `.claude/` are loaded only when imported this way.
 
-This follows the convention used by Claude Code.
+See [claude-md-import-spec.md](.claude/docs/claude-md-import-spec.md).
 
-## Architecture
+## How it works
 
 ```
 Neovim (Lua)
@@ -424,6 +357,7 @@ Neovim (Lua)
   ├── CLAUDE.md loading    (lua/ai-chat/claude_md.lua)
   ├── Slash commands       (lua/ai-chat/commands.lua)
   ├── Completion           (lua/ai-chat/completion.lua)
+  ├── Skills               (lua/ai-chat/skills.lua)
   ├── Workflows            (lua/ai-chat/workflow.lua)
   ├── Diff & apply         (lua/ai-chat/diff.lua)
   └── jobstart() → Deno    (lua/ai-chat/job.lua)
@@ -437,18 +371,17 @@ Neovim (Lua)
 The Deno process is spawned per request and exits when the stream finishes.
 All conversation state lives in Lua.
 
-See [.claude/docs/overview.md](.claude/docs/overview.md) for the full specification,
-[.claude/docs/deepseek-provider-spec.md](.claude/docs/deepseek-provider-spec.md) for the provider
-routing design, [.claude/docs/cmd-context-spec.md](.claude/docs/cmd-context-spec.md) for the
-`@cmd` context token, [.claude/docs/file-glob-spec.md](.claude/docs/file-glob-spec.md) for
-`@file:` globs, [.claude/docs/tree-grep-context-spec.md](.claude/docs/tree-grep-context-spec.md)
-for `@tree` / `@grep:`, [.claude/docs/workflow-spec.md](.claude/docs/workflow-spec.md) for
-workflows, [.claude/docs/retry-spec.md](.claude/docs/retry-spec.md) for `/retry`,
-[.claude/docs/compact-spec.md](.claude/docs/compact-spec.md) for `/compact`,
-[.claude/docs/skills-spec.md](.claude/docs/skills-spec.md) for `@skill:`,
-[.claude/docs/hunk-apply-spec.md](.claude/docs/hunk-apply-spec.md) for `gH`, and
-[.claude/docs/input-completion-spec.md](.claude/docs/input-completion-spec.md) for input
-completion.
+## Development
+
+```sh
+nvim --headless -u NONE -l test/lua/run.lua   # Lua tests (from the repository root)
+cd deno && deno task fmt && deno task lint
+```
+
+## Documentation
+
+- [Full specification](.claude/docs/overview.md)
+- Per-feature specs: [.claude/docs/](.claude/docs/)
 
 ## License
 
