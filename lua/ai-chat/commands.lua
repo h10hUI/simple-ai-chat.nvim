@@ -25,9 +25,15 @@ local function contains(list, v)
   return false
 end
 
+-- スティッキーに固定できるトークンか。@cmd は送信のたびに再実行されるため固定不可。
+-- /pin と gp（chat.pin）の両入口がこの述語を共有する。
+function M.is_pinnable(token)
+  return not token:find("^@cmd:")
+end
+
 function handlers.pin(state, args, _, ctx)
   for _, t in ipairs(args) do
-    if t:find("^@cmd:") then
+    if not M.is_pinnable(t) then
       ctx.append_output_lines({ "", "[ERROR] @cmd cannot be pinned", "" })
     elseif not contains(state.stickies, t) then
       table.insert(state.stickies, t)

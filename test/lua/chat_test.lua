@@ -101,6 +101,25 @@ local function winbar(win)
   return vim.wo[win].winbar
 end
 
+-- 出力ペインの gp キーマップをカーソル位置で実行し、入力ペインの winbar を返す。
+local function gp_at(line, col)
+  local out_buf = find_buf("ai-chat")
+  local out_win = find_win("ai-chat")
+  local input_win = find_win("ai-chat-input")
+  vim.bo[out_buf].modifiable = true
+  vim.api.nvim_buf_set_lines(out_buf, 0, -1, false, { line })
+  vim.bo[out_buf].modifiable = false
+  vim.api.nvim_set_current_win(out_win)
+  vim.api.nvim_win_set_cursor(out_win, { 1, col })
+  local callback
+  for _, m in ipairs(vim.api.nvim_buf_get_keymap(out_buf, "n")) do
+    if m.lhs == "gp" then callback = m.callback end
+  end
+  assert(callback, "gp mapping not found")
+  callback()
+  return winbar(input_win)
+end
+
 -- 1 つのフィールドを差し替え、テスト本体が失敗しても必ず戻す。
 local function with_stub(tbl, key, impl, fn)
   local orig = tbl[key]
@@ -163,6 +182,15 @@ local W_EDIT = {
   },
 }
 
+local W_ONCE = {
+  steps = {
+    { name = "a", persona = "p", instruction = "A {task}" },
+    { name = "b", persona = "p", instruction = "B {task}", rules = {
+      { marker = "APPROVE", next = "COMPLETE" },
+    } },
+  },
+}
+
 local W_MAX = {
   max_steps = 1,
   steps = {
@@ -200,6 +228,32 @@ return {
     assert(out_text():find("**You**:", 1, true), "missing You header")
     assert(out_text():find("hi there", 1, true), "missing assistant text")
     eq(#calls, 1)
+  end,
+
+  ["system guides the AI to ask the user for @tree and @grep"] = function()
+    open()
+    send("hello")
+    local system = calls[1].req.payload.system
+    assert(system:find("@tree:<dir>", 1, true), system)
+    assert(system:find("@grep:<pattern>", 1, true), system)
+    deliver("hi")
+  end,
+
+  ["send shows @tree results in the output pane with a header"] = function()
+    open()
+    local dir = vim.fn.tempname()
+    vim.fn.mkdir(dir, "p")
+    vim.fn.writefile({ "x" }, dir .. "/shown.txt")
+    local prev = vim.fn.getcwd()
+    vim.fn.chdir(dir)
+    local ok, err = pcall(function()
+      send("@tree list")
+      assert(out_text():find("─── @tree", 1, true), out_text())
+      assert(out_text():find("shown.txt", 1, true), out_text())
+      deliver("ok")
+    end)
+    vim.fn.chdir(prev)
+    if not ok then error(err) end
   end,
 
   ["retry reuses the last user and replaces the assistant"] = function()
@@ -244,6 +298,89 @@ return {
     assert(content:find("<context @buf>", 1, true), "sticky context not expanded")
     assert(content:find("edited", 1, true), "edited text missing")
     deliver("a2")
+  end,
+
+  ["send re-expands sticky @tree on each request"] = function()
+    open()
+    local ctx_mod = require("ai-chat.context")
+    local runs = 0
+    local deps = {
+      run = function(argv)
+        runs = runs + 1
+        if argv[1] == "git" and argv[2] == "rev-parse" then
+          return { code = 0, lines = { "true" }, failed = false }
+        end
+        return { code = 0, lines = { "out.txt" }, failed = false }
+      end,
+      now_ms = function() return 0 end,
+    }
+    with_stub(ctx_mod, "default_deps", function() return deps end, function()
+      chat.pin("@tree")
+      send("first")
+      deliver("a1")
+      send("second")
+      deliver("a2")
+    end)
+    local first = calls[1].req.payload.messages[#calls[1].req.payload.messages].content
+    local second = calls[2].req.payload.messages[#calls[2].req.payload.messages].content
+    assert(first:find("<context @tree>", 1, true), first)
+    assert(second:find("<context @tree>", 1, true), second)
+    eq(runs, 4)
+  end,
+
+  ["chat.pin ignores @cmd tokens"] = function()
+    open()
+    chat.pin("@cmd:ls")
+    eq(winbar(find_win("ai-chat-input")), "📌 (none)")
+    chat.pin("@tree")
+    eq(winbar(find_win("ai-chat-input")), "📌 @tree")
+  end,
+
+  ["gp does not pin @cmd tokens"] = function()
+    open()
+    eq(gp_at("@cmd:ls", 0), "📌 (none)")
+    open()
+    eq(gp_at("@cmd:`ls`", 0), "📌 (none)")
+  end,
+
+  ["gp still pins @tree and @grep"] = function()
+    open()
+    eq(gp_at("@tree list", 0), "📌 @tree")
+    open()
+    eq(gp_at("@grep:foo.bar later", 0), "📌 @grep:foo.bar")
+  end,
+
+  ["gp pins only the token part of existing tokens"] = function()
+    open()
+    eq(gp_at("@bufについて説明して", 0), "📌 @buf")
+    open()
+    eq(gp_at("@bufsについて", 0), "📌 @bufs")
+    open()
+    eq(gp_at("@sel。", 0), "📌 @sel")
+    open()
+    eq(gp_at("@diagと", 0), "📌 @diag")
+  end,
+
+  ["gp keeps file globs and grep patterns intact"] = function()
+    open()
+    eq(gp_at("@file:lua/*.lua", 0), "📌 @file:lua/*.lua")
+    open()
+    eq(gp_at("@file:lua/{chat,context}.lua", 0), "📌 @file:lua/{chat,context}.lua")
+    open()
+    eq(gp_at("@file:$HOME/x/*.lua", 0), "📌 @file:$HOME/x/*.lua")
+    open()
+    eq(gp_at("@grep:foo.*", 0), "📌 @grep:foo.*")
+  end,
+
+  ["gp strips only trailing Japanese punctuation from @grep"] = function()
+    open()
+    eq(gp_at("@grep:テストあ", 0), "📌 @grep:テストあ")
+    open()
+    eq(gp_at("@grep:あ", 0), "📌 @grep:あ")
+    open()
+    eq(gp_at("@grep:テスト。", 0), "📌 @grep:テスト")
+    open()
+    eq(gp_at("@grep:テストあ。", 0), "📌 @grep:テストあ")
   end,
 
   ["retry text is not re-interpreted as a slash command"] = function()
@@ -535,6 +672,40 @@ return {
     eq(seen, { "pdf" })
     assert(calls[2].req.payload.messages[1].content:find("B A-out", 1, true))
     deliver("ok\n[APPROVE]")
+  end,
+
+  ["workflow system forbids asking for @cmd, @tree, and @grep"] = function()
+    open()
+    chat.run_workflow(workflow_opts({ r = W_RULES }), "r go")
+    local system = calls[1].req.payload.system
+    assert(system:find("`@cmd:`", 1, true), system)
+    assert(system:find("`@tree`", 1, true), system)
+    assert(system:find("`@grep:`", 1, true), system)
+    deliver("ok\n[APPROVE]")
+  end,
+
+  ["workflow task @tree is expanded once at the start"] = function()
+    open()
+    local dir = vim.fn.tempname()
+    vim.fn.mkdir(dir, "p")
+    vim.fn.writefile({ "x" }, dir .. "/exists.txt")
+    local prev = vim.fn.getcwd()
+    vim.fn.chdir(dir)
+    local ok, err = pcall(function()
+      chat.run_workflow(workflow_opts({ w = W_ONCE }), "w @tree go")
+      local first = calls[1].req.payload.messages[1].content
+      assert(first:find("<context @tree>", 1, true), first)
+      assert(first:find("exists.txt", 1, true), first)
+      -- step 間で増えたファイルは再展開されない（開始時の内容を全 step が使う）
+      vim.fn.writefile({ "y" }, dir .. "/added-later.txt")
+      deliver("A-out")
+      local second = calls[2].req.payload.messages[1].content
+      assert(second:find("exists.txt", 1, true), second)
+      assert(not second:find("added-later.txt", 1, true), second)
+      deliver("ok\n[APPROVE]")
+    end)
+    vim.fn.chdir(prev)
+    if not ok then error(err) end
   end,
 
   ["no @skill: token means no skill body in the payload"] = function()
