@@ -120,7 +120,7 @@ function M.notice_lines(notices)
   local lines = {}
   for _, notice in ipairs(notices) do
     if notice.kind == "trust" then
-      table.insert(lines, "[ERROR] " .. M.PATH .. ": not trusted")
+      table.insert(lines, "[info] " .. M.PATH .. ": not trusted (run :trust in the file to enable)")
     elseif notice.kind == "syntax" then
       table.insert(lines, "[ERROR] " .. M.PATH .. ": unsupported YAML syntax")
     elseif notice.kind == "cmd" then

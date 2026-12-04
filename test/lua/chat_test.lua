@@ -6,6 +6,15 @@ local skills = require("ai-chat.skills")
 local diff = require("ai-chat.diff")
 local stickies = require("ai-chat.stickies")
 
+-- 既定は「ファイルなし」に固定し、リポジトリ実体の .ai-chat/stickies.yaml を読まない。
+-- 個別のテストは with_stickies で差し替える。
+stickies.default_deps = function()
+  return {
+    filereadable = function() return 0 end,
+    secure_read = function() return nil end,
+  }
+end
+
 -- job.start を同期スタブに差し替え、送信 payload とコールバックを観測する。
 -- 実プロセスは起動しない。
 local calls = {}
@@ -1174,7 +1183,7 @@ return {
     with_stickies(nil, true, function()
       open()
       eq(winbar(find_win("ai-chat-input")), "📌 (none)")
-      assert(out_text():find("[ERROR] .ai-chat/stickies.yaml: not trusted", 1, true), out_text())
+      assert(out_text():find("[info] .ai-chat/stickies.yaml: not trusted (run :trust in the file to enable)", 1, true), out_text())
     end)
   end,
 

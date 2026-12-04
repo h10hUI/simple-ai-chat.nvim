@@ -146,7 +146,7 @@ stickies:
       { kind = "token", token = "" },
     })
     eq(out, {
-      "[ERROR] .ai-chat/stickies.yaml: not trusted",
+      "[info] .ai-chat/stickies.yaml: not trusted (run :trust in the file to enable)",
       "[ERROR] .ai-chat/stickies.yaml: unsupported YAML syntax",
       "[ERROR] @cmd cannot be pinned",
       "[ERROR] invalid sticky token: @bogus",

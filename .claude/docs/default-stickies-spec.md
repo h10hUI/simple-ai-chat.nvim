@@ -44,7 +44,7 @@
 ### trust と警告
 
 - `vim.fn.filereadable()` で存在確認し、その後に `vim.secure.read()` で trust 確認を通す。
-- trust 拒否・読み取り失敗はスティッキー空で、`[ERROR] .ai-chat/stickies.yaml: not trusted` を出力ペインに表示し、チャットは通常どおり開く。
+- trust 拒否・読み取り失敗はスティッキー空で、`[info] .ai-chat/stickies.yaml: not trusted (run :trust in the file to enable)` を出力ペインに表示し（正常な確認手順の途中なので `[ERROR]` にはしない。他の警告は `[ERROR]` のまま）、チャットは通常どおり開く。
 - サブセット外はスティッキー空で、`[ERROR] .ai-chat/stickies.yaml: unsupported YAML syntax` を表示する。
 - 無効トークンは `[ERROR] invalid sticky token: <token>`、`@cmd:` は `[ERROR] @cmd cannot be pinned`。
 - 警告は既存の出力ペイン追記（`output_append`）に `[ERROR]` 行として出す。
