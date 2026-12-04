@@ -16,7 +16,7 @@
 
 - 入力ペインの既存キーマップ（`chat.lua:209` の `setup_input_keymaps`）: `<CR>` / `<C-CR>` 送信、`<C-c>` 停止、`<Esc>` / `<C-j>` フォーカス、`<Up>` / `<Down>` 履歴。新しいキーマップは、下記の `<C-x><C-o>` のバッファローカル固定だけを追加する。
 - 送信経路（`M.send`）とスラッシュコマンドの解析（`commands.lua:68` の `M.handle` の `^/(%S+)%s*(.*)$`）。
-- `@` トークンの解析（`context.lua` の `extract_tokens`、`build_user_content`）。補完は解析結果を変更しない（トークン種別の追加は `doc/file-glob-spec.md` / `doc/tree-grep-context-spec.md` の範囲）。
+- `@` トークンの解析（`context.lua` の `extract_tokens`、`build_user_content`）。補完は解析結果を変更しない（トークン種別の追加は `.claude/docs/file-glob-spec.md` / `.claude/docs/tree-grep-context-spec.md` の範囲）。
 - `@` トークンの 9 種類と意味（`@buf` / `@bufs` / `@sel` / `@file:<path>` / `@tree` / `@tree:<dir>` / `@grep:<pattern>` / `@diag` / `` @cmd:`<command>` `` / `@skill:<name>`）。
 - 差分適用（`ga` / `gA`）と `show_diff_for_block` は変えない。補完は入力ペインだけに閉じる。
 - 出力ペインの仕様、Deno / プロトコル。

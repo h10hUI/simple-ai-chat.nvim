@@ -114,8 +114,8 @@ Notes:
 - Do not point `ANTHROPIC_BASE_URL` at a provider in your shell; it would also
   redirect other tools such as Claude Code. Keep the endpoint in `providers`
   and only export the provider's API key.
-- `/clear` resets the session model to the configured default, so the provider
-  follows the default model afterwards.
+- `/clear` keeps the session model, so the provider keeps following the model
+  set with `/model` until the chat is closed.
 - DeepSeek models may spend tokens on thinking before the answer, so a very
   small `max_tokens` can yield an empty reply.
 
@@ -170,7 +170,7 @@ the slash command names. At a token boundary, `@` offers `@buf`, `@bufs`,
 `@file:` it completes file paths (including glob input) from the current
 directory; after `@tree:` it completes directory paths; after `@skill:` it
 completes the names of valid skills; after `@grep:` it offers nothing. See
-[doc/input-completion-spec.md](doc/input-completion-spec.md).
+[.claude/docs/input-completion-spec.md](.claude/docs/input-completion-spec.md).
 
 ### Context tokens
 
@@ -211,7 +211,7 @@ pinned tokens would re-run on every send.
 skipped) and attaches each matching file whole. It caps at 20 files / 200 KB
 and appends `[truncated: N file(s) omitted]`; no match yields
 `[Error: no files match: <pattern>]`. Single paths keep the original behavior.
-See [doc/file-glob-spec.md](doc/file-glob-spec.md).
+See [.claude/docs/file-glob-spec.md](.claude/docs/file-glob-spec.md).
 
 `@tree` lists files under the working directory and `@tree:<dir>` under a
 cwd-relative subdirectory. Inside a git repository it uses `git ls-files`
@@ -223,7 +223,7 @@ expressions (`git grep` inside repositories, falling back to `grep`), prints
 matches, and prints `(no matches)` when empty. Both stop after 10 seconds and
 append `[timeout after 10s]`; their results also appear in the output pane.
 `@tree` / `@grep:` can be pinned; `@cmd` cannot. See
-[doc/tree-grep-context-spec.md](doc/tree-grep-context-spec.md).
+[.claude/docs/tree-grep-context-spec.md](.claude/docs/tree-grep-context-spec.md).
 
 The AI never runs commands or explores the filesystem itself. The built-in
 system prompt tells it to ask you to include `` @cmd:`...` ``, `@tree`, or
@@ -248,7 +248,7 @@ When at least one valid skill exists, normal-chat requests get an
 `@skill:<name>`) in the system prompt. Workflow steps and `/compact`
 summarization never receive it. `/skills` lists the available skills with
 their source (and flags same-name conflicts). See
-[doc/skills-spec.md](doc/skills-spec.md).
+[.claude/docs/skills-spec.md](.claude/docs/skills-spec.md).
 
 ### Sticky context
 
@@ -290,8 +290,8 @@ dedicated system prompt. On success it stores the summary, clears the
 conversation history, and later normal-chat / `/retry` requests include it as
 `## これまでの会話の要約`. Workflow steps never receive the summary. An empty
 summary, extra arguments, or an empty history produce an error. `/clear` drops
-the summary too. See [doc/retry-spec.md](doc/retry-spec.md) and
-[doc/compact-spec.md](doc/compact-spec.md).
+the summary too. See [.claude/docs/retry-spec.md](.claude/docs/retry-spec.md) and
+[.claude/docs/compact-spec.md](.claude/docs/compact-spec.md).
 
 ### Workflows
 
@@ -358,7 +358,7 @@ Step fields: `name`, `persona`, `instruction` (required); `model`, `rules`
 (`{ marker = "APPROVE", next = "COMPLETE" }`), `next`, `edits` (optional).
 `instruction` can use `{task}`, `{previous_response}`, `{last_edit}` (output of
 the latest `edits = true` step) and `{iteration}`. `next` / rule targets are a
-step name, `COMPLETE` or `ABORT`. See [doc/workflow-spec.md](doc/workflow-spec.md).
+step name, `COMPLETE` or `ABORT`. See [.claude/docs/workflow-spec.md](.claude/docs/workflow-spec.md).
 
 ### Diff and apply
 
@@ -396,7 +396,7 @@ before any tab opens. Nothing is written until all pairs are decided, and the
 file is written once only if at least one pair was adopted. Closing a tab by
 any means other than `<CR>` / `q` aborts without writing. `ga` / `gA` are
 unchanged. Blocks without SEARCH/REPLACE markers fall back to the `ga`
-whole-file diff. See [doc/hunk-apply-spec.md](doc/hunk-apply-spec.md).
+whole-file diff. See [.claude/docs/hunk-apply-spec.md](.claude/docs/hunk-apply-spec.md).
 
 ### CLAUDE.md auto-loading
 
@@ -437,17 +437,17 @@ Neovim (Lua)
 The Deno process is spawned per request and exits when the stream finishes.
 All conversation state lives in Lua.
 
-See [doc/spec.md](doc/spec.md) for the full specification,
-[doc/deepseek-provider-spec.md](doc/deepseek-provider-spec.md) for the provider
-routing design, [doc/cmd-context-spec.md](doc/cmd-context-spec.md) for the
-`@cmd` context token, [doc/file-glob-spec.md](doc/file-glob-spec.md) for
-`@file:` globs, [doc/tree-grep-context-spec.md](doc/tree-grep-context-spec.md)
-for `@tree` / `@grep:`, [doc/workflow-spec.md](doc/workflow-spec.md) for
-workflows, [doc/retry-spec.md](doc/retry-spec.md) for `/retry`,
-[doc/compact-spec.md](doc/compact-spec.md) for `/compact`,
-[doc/skills-spec.md](doc/skills-spec.md) for `@skill:`,
-[doc/hunk-apply-spec.md](doc/hunk-apply-spec.md) for `gH`, and
-[doc/input-completion-spec.md](doc/input-completion-spec.md) for input
+See [.claude/docs/overview.md](.claude/docs/overview.md) for the full specification,
+[.claude/docs/deepseek-provider-spec.md](.claude/docs/deepseek-provider-spec.md) for the provider
+routing design, [.claude/docs/cmd-context-spec.md](.claude/docs/cmd-context-spec.md) for the
+`@cmd` context token, [.claude/docs/file-glob-spec.md](.claude/docs/file-glob-spec.md) for
+`@file:` globs, [.claude/docs/tree-grep-context-spec.md](.claude/docs/tree-grep-context-spec.md)
+for `@tree` / `@grep:`, [.claude/docs/workflow-spec.md](.claude/docs/workflow-spec.md) for
+workflows, [.claude/docs/retry-spec.md](.claude/docs/retry-spec.md) for `/retry`,
+[.claude/docs/compact-spec.md](.claude/docs/compact-spec.md) for `/compact`,
+[.claude/docs/skills-spec.md](.claude/docs/skills-spec.md) for `@skill:`,
+[.claude/docs/hunk-apply-spec.md](.claude/docs/hunk-apply-spec.md) for `gH`, and
+[.claude/docs/input-completion-spec.md](.claude/docs/input-completion-spec.md) for input
 completion.
 
 ## License

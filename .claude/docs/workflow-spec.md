@@ -420,7 +420,7 @@ return {
 ## 参考
 
 - [TAKT の紹介記事（Zenn）](https://zenn.dev/nrs/articles/c6842288a526d7)
-- `doc/deepseek-provider-spec.md`（`providers` によるモデルごとの接続先切り替え）
-- `doc/cmd-context-spec.md`（`@cmd` コンテキスト）
-- `doc/file-glob-spec.md`（`@file:` の glob 展開）
-- `doc/tree-grep-context-spec.md`（`@tree` / `@grep:` コンテキスト）
+- `.claude/docs/deepseek-provider-spec.md`（`providers` によるモデルごとの接続先切り替え）
+- `.claude/docs/cmd-context-spec.md`（`@cmd` コンテキスト）
+- `.claude/docs/file-glob-spec.md`（`@file:` の glob 展開）
+- `.claude/docs/tree-grep-context-spec.md`（`@tree` / `@grep:` コンテキスト）

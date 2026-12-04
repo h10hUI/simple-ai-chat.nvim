@@ -50,7 +50,7 @@
 | --- | --- |
 | `lua/ai-chat/chat.lua` | `build_cmd_ctx(opts)` の戻り値テーブルに `current_model`（`state.session_model or opts.model` を返す関数）を追加する。他の関数・送信経路は変更しない。 |
 | `lua/ai-chat/commands.lua` | `handlers.model` の `#args == 0` 分岐を、エラー出力から `ctx.current_model()` の表示に置き換える。引数ありの分岐はそのまま。 |
-| `doc/spec.md` | 「スラッシュコマンド」表の `/model <name>` 行を `/model [name]` に変更し、引数なし時は現在のモデルを表示する旨を追記。 |
+| `.claude/docs/overview.md` | 「スラッシュコマンド」表の `/model <name>` 行を `/model [name]` に変更し、引数なし時は現在のモデルを表示する旨を追記。 |
 | `README.md` | Slash commands 表の `/model <name>` 行を `/model [name]` に変更し、引数なしで現在のモデル（セッション上書き or 設定デフォルト）を表示する旨を追記。必要なら Features の箇条書きに「`/model` without arguments shows the current model」を 1 行追加。 |
 | `test/lua/commands_test.lua` | `/model` のテストを追加。既存ファイルがあればそこに追加、無ければ新規作成（`test/lua/run.lua` が `*_test.lua` を自動で拾う）。 |
 
@@ -69,7 +69,7 @@
 - 引数なしの出力は切り替え時と同じ `--- model: <name> ---` 形式にする。`(session)` / `(default)` のような由来表示は付けない（実効モデルが分かれば目的を満たし、出力体裁を増やさない）。
 - provider 名（`providers` の `match` 先）は表示しない。モデル名から自明であり、表示項目を増やすと provider 解決の知識が UI 層に漏れる。
 - 判定式は `chat.lua` に集約する（`ctx.current_model`）。`commands.lua` 側にモデル解決ロジックを持たせない。
-- `/clear` 後に `state.session_model` が残る現状挙動は本件では変更しない。`doc/deepseek-provider-spec.md` には「`/clear` で `session_model` がリセットされる」とあるが、現行の `handlers.clear` はリセットしていない。どちらへ寄せるかは別 issue で決める。本件は表示のみであり、表示値は「実際に次回使われる値」なので実装とのズレは生じない。
+- `/clear` は `state.session_model` をリセットしない（`handlers.clear` の実装どおり）。チャットを開き直すとリセットされ、表示値は常に「実際に次回使われる値」と一致する。
 - 引数なし実行時に「利用可能なモデル一覧」は出さない（スコープ外）。
 
 ## 未対応（スコープ外）
@@ -77,4 +77,3 @@
 - 利用可能なモデル一覧の表示（`/model` 引数なしで候補を列挙する案）
 - provider 名の表示、および provider の切り替え UI
 - ワークフロー各ステップの `model` 上書きをチャット上に表示する機能
-- `/clear` と `session_model` の関係の整理（別 issue）
