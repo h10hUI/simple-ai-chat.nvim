@@ -10,6 +10,7 @@ local function make_ctx(opts)
       for _, l in ipairs(lines) do table.insert(out, l) end
     end,
     update_winbar = function() end,
+    update_output_winbar = function() end,
     close = function() end,
     run_workflow = function() end,
     current_model = opts.current_model or function()
@@ -98,6 +99,19 @@ return {
     local ctx = make_ctx()
     commands.handle("/clear", state, ctx)
     assert(state.summary == nil, "summary not cleared")
+  end,
+
+  ["/clear drops the workflow HUD and resume state"] = function()
+    local state = {
+      hud = { status = "abort" },
+      resume = { name = "w" },
+      resume_pending = true,
+    }
+    local ctx = make_ctx()
+    commands.handle("/clear", state, ctx)
+    assert(state.hud == nil, "hud not cleared")
+    assert(state.resume == nil, "resume not cleared")
+    assert(state.resume_pending == nil, "resume_pending not cleared")
   end,
 
   ["/retry delegates the rest of the prompt to ctx.retry"] = function()

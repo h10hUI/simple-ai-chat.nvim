@@ -6,12 +6,15 @@ Issue: [#9](https://github.com/h10hUI/simple-ai-chat.nvim/issues/9)
 
 複数のペルソナ（planner / coder / reviewer など）に「計画 → 実装 → レビュー → 修正」のループを順に実行させる `/workflow` コマンドを追加する。[TAKT](https://zenn.dev/nrs/articles/c6842288a526d7) の考え方（step の遷移を AI の裁量に任せず、仕組みとして強制する）をプラグイン内に取り込む。takt 本体（Node）には依存しない。
 
+また、実行中に「何がどこまで進んでいるか」を常に見せ、終了時に結果と適用候補を 1 か所にまとめ、失敗・中断のあとから同じ状態で再開できるようにする（実行中 HUD・終了サマリ・復帰）。
+
 ## 変更不要な箇所
 
 - `deno/main.ts` / `deno/api.ts`：1 リクエスト = 1 回の Deno 起動のまま。workflow は Lua 側が Deno を複数回起動して実現する。プロトコル（stdin JSON / stdout delta + `[DONE]` / stderr）も変えない。
 - `lua/ai-chat/job.lua`：`providers` による接続先切り替えも含め、そのまま使う。ただし Deno プロセスの終了を呼び出し側に通知する `on_exit` コールバック（任意）だけ追加する（usage の表示まで済んだ後で次の step に進むため）。
 - `lua/ai-chat/diff.lua`：差分適用（`ga` / `gA`）はユーザー確認つきのまま。workflow がファイルを直接書き換えることはしない。`find_all_blocks` に開始行の引数を足すだけ（後述）。
 - `@cmd` の実行は Lua 側のみ。AI の応答に含まれるコマンドの自動実行はしない。
+- 実行中 HUD・終了サマリ・復帰でも、差分の適用経路は既存の `gA` キュー（`diff.show_diff_for_block`）をそのまま使う。自動 diff はそのキューを開くだけで、自動適用はしない。`job.lua` のプロトコルも変えない（usage は既存の `on_usage` を呼び出し側に渡すだけ）。
 
 ## 設計
 
@@ -142,6 +145,9 @@ workflows = {
 - step の実行中は通常のチャット送信と二重の `/workflow` を拒否する（`state.job_id` と同様のガード）。
 - `<C-c>`（`stop_job`）で実行中の step を停止し、workflow 全体を中断する。
 - 実行 step 数が `max_steps` に達したら `ABORT` する。
+- 終了（`COMPLETE` / `ABORT`）は 1 本の経路に集約する。終了時は必ず、実行結果・理由・最後に実行した rules step のマーカー・適用候補・経過時間・累積 usage をまとめたサマリを出し、HUD を確定し、復帰状態を更新し、適用候補があれば自動 diff を開く。
+- 実行の真実は Lua 側の状態（`state.hud` / `state.resume`）が持ち、表示（winbar）はその写像にすぎない。出力ペインが隠れていても状態は保持し、再表示時に HUD を復元する。
+- 復帰は、中断時に保持した状態から再開する。`@` コンテキストの再展開・`@cmd` の再実行・workflow 定義の再読込・再検証はしない。
 
 ### UI
 
@@ -149,6 +155,7 @@ workflows = {
 
   ```text
   --- workflow: default ---
+  plan → implement → review (APPROVE→COMPLETE / REJECT→fix) → fix (→review)
 
   ### [1/10] plan (claude-opus-4-7)
 
@@ -158,12 +165,61 @@ workflows = {
 
   ### [2/10] implement (claude-sonnet-4-6)
   ...
-  --- workflow: COMPLETE (4 steps) ---
   ```
 
+- 開始時に step のチェーンを 1 行で出す。配列順に ` → ` でつなぎ、`rules` を持つ step は `name (MARKER→target / ...)`、明示 `next` を持つ step は `name (→target)` と書く。開始見出しの直後に 1 回だけ出す（復帰時は再掲しない）。
 - usage 表示は step ごとに既存のロジックで出す。
 - スピナーのラベルは step 名を含める（例：`review: 生成中...`）。
-- 終了時は `--- workflow: COMPLETE|ABORT (<n> steps) ---` を出す。`ABORT` のときは理由（マーカー無し／`max_steps` 到達／API エラー／ユーザー停止）を続けて出す。
+- 復帰時（`R`）の step 見出しは末尾に ` (再開)` を付ける。step 番号（`[n/max]`）は据え置き、実行数にも数えない。
+
+#### 実行中 HUD
+
+出力ペインのウィンドウローカルな `winbar` に、workflow の進捗を 1 行で出す。step が変わるたびに更新する。
+
+| 状態 | 表示 |
+| --- | --- |
+| 実行中 | `▶ <workflow名> · <step名> · <実行数>/<上限> · <MM:SS> · usage <input=... output=...>` |
+| COMPLETE | `✓ COMPLETE · <実行数> steps · <MM:SS>` |
+| ABORT | `✗ ABORT (<理由>)` |
+
+- COMPLETE / ABORT の HUD は、次の `/workflow` 実行・`/clear`・チャットを閉じるまで保持する。
+- HUD の内容は `state.hud`（スナップショット）を真実とし、表示は `workflow.hud_text()` で組み立てる。出力ペインが隠れている間も状態は保持し、出力バッファが再表示されたとき（`BufWinEnter`）に winbar を復元する。
+- 入力ペインの winbar（スティッキー表示）とは独立している。片方の更新がもう片方を壊さない。
+- usage は workflow 実行中の累積値を出す。復帰を挟んだ場合も、中断までの累積に復帰後の分を足す。中断してから `R` を押すまでの待ち時間は経過時間に含めない。
+
+#### 終了サマリと自動 diff
+
+`COMPLETE` / `ABORT` のどちらでも、出力ペインに次の形のサマリを出す。
+
+```text
+--- workflow: COMPLETE|ABORT (<実行数> steps) ---
+reason: (none) | <ABORT の理由>
+last rule: <step> [<MARKER>] → <target> | <step> (no marker) | (none)
+elapsed: MM:SS / usage: input=... output=...
+適用候補: <n> ブロック / 対象ファイル: <path, path | (none)>
+gA で適用候補を確認できます（自動適用はしません）。 | gA で確認できる変更ブロックはありません。
+```
+
+- 「適用候補」は `state.workflow_edit_start` 以降に現れたコードブロック（`gA` と同じ範囲）で、`edits = true` の step を一度も実行していなければ 0 件。
+- 候補が 1 件以上で、終了時点のカレントウィンドウが入力ペインまたは出力ペインなら、`gA` と同じキューを開く。ウィンドウがそれ以外なら開かず、`Workflow <RESULT>: <n> candidate block(s). Use gA in the output pane.` と通知するだけ（フォーカスは動かさない）。
+- 候補が 0 件なら何も開かず、サマリで「確認できる変更ブロックはありません」と伝える。自動 diff は確認用の表示であり、**決して自動適用しない**。
+
+#### 復帰（`R`）
+
+- `R` は出力バッファのバッファローカルなノーマルモードキーで、`ABORT` のあとだけ働く。入力ペインや他のバッファには影響しない。
+- 保持した状態（workflow 定義・展開済みタスク・step 位置・実行数・上限・`{previous_response}` / `{last_edit}` / `{edit_check}` / `{iteration}`）から再開する。`@` の再展開・`@cmd` の再実行・定義の再読込・再検証はしない。
+
+| ABORT の理由 | 復帰位置 |
+| --- | --- |
+| API エラー | 失敗した step を再試行する |
+| マーカー無し / 未知のマーカー | 位置を決められないため、失敗した step を再試行する |
+| ユーザー停止（`<C-c>`） | 実行中だった step を再試行する |
+| `max_steps` 到達 | `vim.ui.input` で新しい上限を聞き、未実行だった次の step から新規 step として実行する（step 番号は進む） |
+
+- `max_steps` の入力の既定値は現在の上限 + 10。空文字・キャンセルは再開しない（復帰状態は保持するので、もう一度 `R` を押せる）。整数かつ実行数より大きい値だけを受け付ける。
+- 再試行する step の見出しには ` (再開)` を付け、実行数は増やさない。
+- 復帰状態は通常のチャット送信を挟んでも保持する。次の `/workflow` の実行開始・`/clear`・チャットを閉じる、で破棄する。新しい `ABORT` が起きたら、その復帰状態で置き換える。
+- 復帰の実行中は、通常のチャット送信・`/retry`・`/compact`・別の `/workflow` を受け付けない（実行中と同じガード）。
 
 ### コマンド
 
@@ -191,7 +247,15 @@ workflows = {
   - `on_error(msg)`：エラー時。stderr と終了コードの両方から複数回呼ばれうるため、呼び出し側で 1 回に絞る。
 - 出力ペインへの追記、スピナー、usage 表示は `run_request` が共通で行う。
 - `build_system(user_system, persona, notice)` に拡張し、`BASE_SYSTEM` + `CLAUDE.md` + persona + `state.system` + notice の順に連結する。
-- `M.run_workflow(opts, full_rest)` を追加する。引数の解釈・検証・`@` コンテキストの展開・`workflow.run` の呼び出しを行う。実行中は `state.workflow`（`{ cancelled }`）を持ち、`send()` はこれがあれば送信を拒否する。`stop_job()` は `state.workflow.cancelled = true` にしてからジョブを止める（中断時は `[ERROR]` を表示しない）。
+- `M.run_workflow(opts, full_rest)` を追加する。引数の解釈・検証・`@` コンテキストの展開・`workflow.run` の呼び出しを行う。実行中は `state.workflow`（`{ cancelled }`）を持ち、`send()` はこれがあれば送信を拒否する。`stop_job()` は `state.workflow.cancelled = true` にしてからジョブを止める（中断時は `[ERROR]` を表示しない）。実行開始時に `state.resume = nil`（復帰状態の破棄）と `state.workflow_edit_start = nil` を行う。
+- `M.resume_workflow(opts)` を追加する。`state.resume` が無ければ通知だけして何もしない。`R` から呼ぶ。`max_steps` のときだけ `vim.ui.input` を挟み、それ以外は即座に `workflow.run` を `opts` 付きで呼ぶ。
+- `state.hud` / `state.resume` / `state.resume_pending` を追加する。それぞれ HUD スナップショット、復帰材料、`vim.ui.input` の二重起動防止。
+- `update_output_winbar()`：`state.hud` から winbar を組み立て、出力バッファを表示している全ウィンドウに設定する。出力ペインを再表示したときは `BufWinEnter` のバッファローカル autocmd で復元する（augroup は `M.open` で作り、`M.close` で消す）。
+- `collect_candidates()` / `open_diff_queue(blocks)`：適用候補の収集と、`gA` キューの共通化。`apply_all_blocks()` と自動 diff の両方が `open_diff_queue` を使う。
+- `make_workflow_env(opts, run, session_model)`：新規実行と復帰で共通の env（`hud` / `finish` / `candidates` / `now` を含む）。`finish` は `apply_workflow_finish(info)`。
+- `apply_workflow_finish(info)`：HUD を確定し、COMPLETE なら `state.resume = nil`、ABORT なら `state.resume = info.resume`。適用候補が 1 件以上でカレントウィンドウが入力／出力ペインなら `open_diff_queue` を呼び、それ以外は `gA` を案内する通知だけ出す。
+- `run_request` の `emit_usage` は、usage 行の表示後に `cb.on_usage(usage)` を呼ぶ（workflow の累積 usage 用。通常チャットの `cb` は `on_usage` を持たないので影響なし）。
+- 出力バッファに `R` のバッファローカルキーマップを追加する（`ai-chat: resume aborted workflow`）。入力バッファには追加しない。
 
 ### `lua/ai-chat/diff.lua` / `lua/ai-chat/chat.lua`（`gA` の範囲限定）
 
@@ -204,9 +268,22 @@ workflows = {
 
 - `M.load_local()`：`<cwd>/.ai-chat/workflows.lua` を `vim.secure.read()` で読み、`loadstring` で評価してテーブルを返す。ファイルが無い／trust 拒否の場合は `nil`、評価エラーの場合は `nil` とエラーメッセージを返す。
 - `M.resolve(opts)`：ビルトイン `default` < `opts.workflows`（グローバル）< `load_local()`（ローカル）の順にマージし、`{ [name] = { def = ..., source = "builtin"|"global"|"local" } }` を返す。`/workflow` の実行ごとに呼ぶ。
-- `M.run(def, name, task, env)`：workflow の実行ループ。`chat.lua` に依存せず、副作用は `env` 経由で行う（テストでは偽の `env` を渡す）。
+- `M.run(def, name, task, env, opts)`：workflow の実行ループ。`chat.lua` に依存せず、副作用は `env` 経由で行う（テストでは偽の `env` を渡す）。
   - `env.model_for(step)` / `env.request(step, user_text, cb)` / `env.print(lines)` / `env.mark_edit_start()` / `env.check_edit(text)`（任意）/ `env.is_cancelled()` / `env.on_end()`
+  - `env.hud(snapshot)`（任意）：HUD スナップショット（`status` / `name` / `step` / `count` / `limit` / `elapsed` / `usage`）を渡す。
+  - `env.finish(info)`（任意）：終了時に、サマリと同じ材料（`result` / `reason` / `reason_kind` / `last_rules` / `candidates` / `hud` / `usage` / `elapsed`、ABORT なら `resume`）を渡す。
+  - `env.candidates()`（任意）：適用候補 `{ count, files, blocks }` を返す。
+  - `env.now()`（任意）：経過時間の基準。既定は `os.time`。
+  - `opts`（任意、復帰用）：`start_index` / `is_retry` / `count` / `max_steps` / `vars` / `elapsed_base` / `usage_base`。`vars` は step 間の受け渡し状態（`previous_response` / `last_edit` / `edit_check` / `iteration`）の復元に使う。
   - `edits = true` の step が完了するたびに `env.check_edit(出力本文)` を呼び、結果を `{edit_check}` に入れる。問題があれば出力ペインにも `[edit check]` として表示する。
+  - 終了は 1 本の `finish` に集約する。適用候補を集め → サマリを出し → `env.finish(info)` → `env.on_end()` の順。ABORT のときは失敗 step の位置と失敗前の vars を持つ `resume` を info に含める。
+- HUD / サマリ用の純粋関数：
+  - `M.format_elapsed(seconds)`：`MM:SS`（秒は切り捨て、負値は 0）。
+  - `M.format_usage(usage)`：既存の usage 行と同じ順序・省略規則（`input=... [cached_read=...] [cached_write=...] output=...`）。
+  - `M.step_chain(def)`：開始時に出す step チェーンの 1 行。
+  - `M.hud_text(hud)`：HUD スナップショットを winbar 用の 1 行にする。
+  - `M.summary_lines(info)`：COMPLETE / ABORT 共通の終了サマリ行。
+  - `M.abort_kind(step, marker)`：ABORT の内部理由（`apiError` は chat 側、`markerMissing` / `maxSteps` / `userStop` / `abortRequested` の判定）。復帰位置の決定にだけ使う。
 - `diff.validate_edit(text, read_target)`：AI の出力に対する機械検査（LLM は使わない）。検査項目は、閉じていないフェンス／コードブロックが 1 つも無い／SEARCH/REPLACE のマーカーの欠落・順序違い／SEARCH が対象の現在内容に存在しない（複数ブロックは逐次適用）。対象の解決は `ga` / `gA` と同じ（パス指定 or チャットを開く直前の編集バッファ。取得できなければ存在確認は省く）。
 - `M.validate(def)`：定義の検証（steps が空／step 名の重複・予約語／必須フィールド欠落／`next`・`rules` の遷移先が存在しない／マーカー名が大文字でない／`max_steps` が不正）。実行前に呼び、問題があれば `[ERROR]` を表示して実行しない。
 - `M.next_step(def, step, marker)`：次の遷移先（step 名 / `COMPLETE` / `ABORT`）と ABORT の理由を返す純粋関数。
@@ -230,11 +307,11 @@ workflows = {
 
 ### `lua/ai-chat/commands.lua`
 
-`handlers.workflow` を追加し、`ctx.run_workflow(full_rest)` に委譲する。ハンドラには第 5 引数として「コマンド名以降の全文」（2 行目以降を含む）を渡すよう `M.handle` を拡張する（task は複数行になりうるため）。`@` コンテキストの展開は `chat.lua` 側（`context.build_user_content`）を使う。`/clear` は `state.workflow_edit_start` もリセットする。
+`handlers.workflow` を追加し、`ctx.run_workflow(full_rest)` に委譲する。ハンドラには第 5 引数として「コマンド名以降の全文」（2 行目以降を含む）を渡すよう `M.handle` を拡張する（task は複数行になりうるため）。`@` コンテキストの展開は `chat.lua` 側（`context.build_user_content`）を使う。`/clear` は `state.workflow_edit_start` に加えて `state.hud` / `state.resume` / `state.resume_pending` もリセットし、`ctx.update_output_winbar()` で winbar を消す。
 
 ### `lua/ai-chat/init.lua`
 
-`default_opts.workflows` を追加する（デフォルトは空テーブル）。ビルトイン `default` とのマージは `workflow.resolve()` が行うため、`setup()` 時点ではユーザーが渡したグローバル定義をそのまま保持する。同名 workflow は丸ごと置き換わる（step 単位のマージはしない）ので、`default` の steps を一部だけ変えたい場合も steps 全体を書く必要がある。
+`default_opts.workflows` を追加する（デフォルトは空テーブル）。ビルトイン `default` とのマージは `workflow.resolve()` が行うため、`setup()` 時点ではユーザーが渡したグローバル定義をそのまま保持する。同名 workflow は丸ごと置き換わる（step 単位のマージはしない）ので、`default` の steps を一部だけ変えたい場合も steps 全体を書く必要がある。`R` から呼ぶ `M.resume_workflow()` を追加する（`chat.resume_workflow(with_deno_script())` に委譲）。
 
 ### ビルトイン `default` workflow の中身
 
@@ -278,7 +355,8 @@ Lua 側のテスト基盤を、この機能に先立って導入する（実装�
 
 - 基盤の動作確認として、既存の純粋関数 `context.extract_token_keys`（`@` トークンの抽出）のテストを先に書く（`test/lua/context_test.lua`）。
 - workflow 実装時に追加したテスト（`test/lua/workflow_test.lua`、`test/lua/diff_test.lua`）：`workflow.render`（テンプレート展開・未知変数の保持）、`workflow.parse_marker`（最後のマーカー行の採用・マーカー無し・マーカー除去後の本文）、`workflow.resolve`（ビルトイン < グローバル < ローカルのマージと出所）、遷移判定（`rules` / `next` / `COMPLETE` / `ABORT` / `max_steps`）、`validate`、`parse_args`、偽の `env` を使った実行ループ（承認・却下ループ・マーカー無し・`max_steps`・エラー・ユーザー中断）、`diff.find_all_blocks` の開始行指定。
-- 対象外：UI（ウィンドウ・スピナー）と実際の API 通信。これらは手動確認とする（偽の `deno` を PATH に置いて `/workflow` を通しで動かす確認は実装時に行った）。
+- 実行 UX のテスト：`workflow.format_elapsed` / `format_usage` / `step_chain` / `hud_text` / `summary_lines` / `abort_kind` の純粋関数、偽の `env` での live/final HUD・累積 usage・`resume` の位置と失敗前 vars・`(再開)` 見出し・`max_steps` 復帰。`test/lua/chat_test.lua` で、winbar の live/COMPLETE 表示・入力ペインとの独立・隠れた出力ペインの再表示復元・終了サマリ・自動 diff の開閉（チャットペイン内／外）と `gA` 案内・`R` のバッファローカル性・復帰位置（apiError / userStop / markerMissing / maxSteps）・入力値の検証・通常送信/`/clear`/新規 workflow による保持と破棄・復帰中の送信拒否・usage の累積。
+- 対象外：スピナーの見た目と実際の API 通信。ウィンドウ・winbar の状態は headless のテストで確認する。
 - Deno 側は今回変更しないため、テストを追加しない（`deno task test` は従来どおり）。
 
 ## 決定事項
@@ -294,6 +372,12 @@ Lua 側のテスト基盤を、この機能に先立って導入する（実装�
 - **`gA` の対象範囲**：workflow が implement / fix のように変更（SEARCH/REPLACE ブロック）を出す step を実行するたびに、その step の出力開始行を `state.workflow_edit_start` に記録する（上書き）。`gA` は `state.workflow_edit_start` があればそれ以降のブロックだけを対象にし、無ければ従来どおり全ブロックを対象にする。古い反復で出たブロックは適用されない。`/clear` と通常のチャット送信で `state.workflow_edit_start` をリセットする。
   - 「変更を出す step」は、step に `edits = true` を付けて明示する（ビルトインでは implement / fix）。
   - `ga`（カーソル位置のブロックのみ）は影響を受けない。
+- **HUD の真実は状態**：`state.hud` を唯一の真実とし、winbar はその写像にすぎない。出力ペインが隠れても状態は保持し、`BufWinEnter` で再表示時に復元する。これにより、表示の都合（スプリットの開閉・タブ移動）で進捗が失われない。
+- **終了は 1 本の経路**：`COMPLETE` / `ABORT` のどちらも同じ `finish` を通し、サマリ・HUD 確定・復帰状態・自動 diff を同じ材料から行う。終了ごとに表示や状態更新が分岐して食い違うことを避ける。
+- **自動 diff は「開くだけ」**：候補があるときは既存の `gA` キューを開く。適用はユーザー確認を経た `gA` / `ga` に任せ、workflow が自動適用することはない。フォーカスがチャットの外にあるときは開かず通知だけにして、ユーザーの作業を中断しない。
+- **復帰位置は ABORT の理由で決める**：失敗した step が分かるもの（API エラー・ユーザー停止・マーカー無し）はその step を再試行し、`max_steps` だけは未実行の次 step から新規 step として再開する（上限を上げる操作なので、同じ step の繰り返しではなく前進させる）。理由が分からない場合は推測せず、失敗した step を再試行する。
+- **復帰状態の寿命**：通常のチャット送信では保持し、次の `/workflow` の実行開始・`/clear`・チャットを閉じるで破棄する。新しい ABORT は古い復帰状態を置き換える。中断待ちの時間は経過時間に含めず、usage は中断までと復帰後を累積する。
+- **`R` は出力バッファ限定**：入力ペインや他バッファのキーマップを奪わない。ABORT のあとだけ働き、実行中・復帰中はガードで何もしない。
 - **ローカル設定は Lua ファイル `<cwd>/.ai-chat/workflows.lua`**。JSON は persona / instruction のような長い複数行の文字列が書きづらいため採用しない。コード実行のリスクは `vim.secure.read()` の trust 確認で担保する（Neovim 0.9 以上で利用可能で、プロジェクトの前提バージョンと同じ）。
 - グローバルとローカルは**同名なら workflow 単位で置き換え**、異名なら共存させる。優先順位はビルトイン < グローバル < ローカル。
 - ローカル定義の探索は `getcwd()` のみ。親ディレクトリへの遡りやプロジェクトルート判定（`.git` 探索など）はしない。

@@ -173,6 +173,56 @@ local function update_winbar()
   end
 end
 
+-- 出力ペインの winbar に HUD を出す。真実は state.hud で、表示はその写像。
+-- 出力 buf を表示している全ウィンドウに設定する（非表示中は何もしない）。
+local function update_output_winbar()
+  local buf = state.output_buf
+  if not (buf and vim.api.nvim_buf_is_valid(buf)) then return end
+  local text = workflow.hud_text(state.hud):gsub("%%", "%%%%")
+  for _, win in ipairs(vim.api.nvim_list_wins()) do
+    if vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_buf(win) == buf then
+      vim.wo[win].winbar = text
+    end
+  end
+end
+
+-- 出力バッファ後半の適用候補。件数・対象ファイル・ブロックをまとめる。
+local function collect_candidates()
+  if not (state.output_buf and vim.api.nvim_buf_is_valid(state.output_buf)) then
+    return { count = 0, files = {}, blocks = {} }
+  end
+  -- この run で編集開始が記録されていないなら適用候補は無い。
+  -- find_all_blocks の nil は gA 用に全ブロックを返すため、候補定義には流用しない。
+  if state.workflow_edit_start == nil then
+    return { count = 0, files = {}, blocks = {} }
+  end
+  local blocks = diff.find_all_blocks(state.output_buf, state.workflow_edit_start)
+  local files, seen = {}, {}
+  for _, block in ipairs(blocks) do
+    local path = block.path or "(no path)"
+    if not seen[path] then
+      seen[path] = true
+      table.insert(files, path)
+    end
+  end
+  return { count = #blocks, files = files, blocks = blocks }
+end
+
+-- 既存の gA キューを開く。自動 diff もこの経路を使う（自動適用は決してしない）。
+local function open_diff_queue(blocks)
+  if not blocks or #blocks == 0 then return end
+  state.diff_queue = blocks
+  local function next_one()
+    if not state.diff_queue or #state.diff_queue == 0 then
+      state.diff_queue = nil
+      return
+    end
+    local b = table.remove(state.diff_queue, 1)
+    diff.show_diff_for_block(b, state, next_one)
+  end
+  next_one()
+end
+
 local function output_append(lines)
   if not (state.output_buf and vim.api.nvim_buf_is_valid(state.output_buf)) then return end
   append_lines(state.output_buf, lines)
@@ -189,6 +239,7 @@ local function build_cmd_ctx(opts)
   return {
     append_output_lines = output_append,
     update_winbar = update_winbar,
+    update_output_winbar = update_output_winbar,
     close = function() M.close() end,
     run_workflow = function(full_rest) M.run_workflow(opts, full_rest) end,
     current_model = function() return current_model(opts) end,
@@ -217,6 +268,7 @@ local function setup_output_keymaps(buf)
   bufmap(buf, "n", "gy", function() require("ai-chat").yank_block_at_cursor() end, "ai-chat: yank code block")
   bufmap(buf, "n", "]]", function() require("ai-chat").next_block() end, "ai-chat: next code block")
   bufmap(buf, "n", "[[", function() require("ai-chat").prev_block() end, "ai-chat: prev code block")
+  bufmap(buf, "n", "R", function() require("ai-chat").resume_workflow() end, "ai-chat: resume aborted workflow")
 end
 
 local function setup_input_keymaps(buf)
@@ -246,6 +298,9 @@ function M.open(opts)
   state.system = ""
   state.session_model = nil
   state.summary = nil
+  state.hud = nil
+  state.resume = nil
+  state.resume_pending = nil
 
   vim.cmd("topleft vsplit")
   state.output_win = vim.api.nvim_get_current_win()
@@ -263,6 +318,14 @@ function M.open(opts)
     vim.cmd("setlocal syntax=markdown")
   end)
   vim.bo[state.output_buf].modifiable = false
+
+  -- 出力ペインを再表示したとき、保持している state.hud から winbar を復元する。
+  state.hud_augroup = vim.api.nvim_create_augroup("ai-chat-output-winbar", { clear = true })
+  vim.api.nvim_create_autocmd("BufWinEnter", {
+    group = state.hud_augroup,
+    buffer = state.output_buf,
+    callback = function() update_output_winbar() end,
+  })
 
   vim.cmd("rightbelow split")
   state.input_win = vim.api.nvim_get_current_win()
@@ -287,6 +350,7 @@ function M.open(opts)
   vim.api.nvim_win_set_buf(state.input_win, state.input_buf)
 
   update_winbar()
+  update_output_winbar()
 
   setup_output_keymaps(state.output_buf)
   setup_input_keymaps(state.input_buf)
@@ -311,6 +375,9 @@ function M.close()
   end
   if state.output_buf and vim.api.nvim_buf_is_valid(state.output_buf) then
     pcall(vim.api.nvim_buf_delete, state.output_buf, { force = true })
+  end
+  if state.hud_augroup then
+    pcall(vim.api.nvim_del_augroup_by_id, state.hud_augroup)
   end
   reset_state()
 end
@@ -437,6 +504,7 @@ local function run_request(opts, req, cb)
       append_lines(state.output_buf, { line, "" })
       scroll_to_bottom(state.output_win, state.output_buf)
     end
+    if cb.on_usage then cb.on_usage(usage) end
   end
 
   local function on_done()
@@ -525,6 +593,75 @@ local function request_chat(opts, model)
       end
     end,
   })
+end
+
+-- workflow 終了時の後処理。HUD を確定し、復帰状態を更新し、必要なら自動 diff を開く。
+local function apply_workflow_finish(info)
+  state.hud = info.hud
+  update_output_winbar()
+  -- resume が無い終了（COMPLETE や不正な再開位置の ABORT など）で古い再開状態を残さない
+  state.resume = info.result ~= "COMPLETE" and info.resume or nil
+
+  local candidates = info.candidates or { count = 0, blocks = {} }
+  if candidates.count < 1 then return end
+
+  local cur = vim.api.nvim_get_current_win()
+  local on_chat = cur == state.input_win
+    or (state.output_buf and vim.api.nvim_buf_is_valid(state.output_buf)
+      and vim.api.nvim_win_get_buf(cur) == state.output_buf)
+  if on_chat then
+    -- on_end が state.workflow を解除した後に開く（実行中扱いのまま diff UI を出さない）
+    vim.schedule(function()
+      if not is_open() then return end
+      open_diff_queue(candidates.blocks)
+    end)
+  else
+    vim.notify(
+      ("Workflow %s: %d candidate block(s). Use gA in the output pane."):format(info.result, candidates.count),
+      vim.log.levels.INFO,
+      { title = "ai-chat" }
+    )
+  end
+end
+
+-- workflow 実行用の env。新規実行と復帰の両方が同じ経路を使う。
+local function make_workflow_env(opts, run, session_model)
+  return {
+    model_for = function(step)
+      return step.model or session_model
+    end,
+    request = function(step, user_text, cb)
+      if state.workflow ~= run then return end
+      run_request(opts, {
+        model = step.model or session_model,
+        system = build_system(state.system, step.persona, workflow.NOTICE),
+        messages = { { role = "user", content = user_text } },
+        label_prefix = step.name .. ": ",
+      }, cb)
+    end,
+    print = output_append,
+    mark_edit_start = function()
+      if state.output_buf and vim.api.nvim_buf_is_valid(state.output_buf) then
+        state.workflow_edit_start = vim.api.nvim_buf_line_count(state.output_buf)
+      end
+    end,
+    check_edit = function(text)
+      return diff.validate_edit_for_state(text, state)
+    end,
+    is_cancelled = function()
+      return run.cancelled
+    end,
+    hud = function(snapshot)
+      state.hud = snapshot
+      update_output_winbar()
+    end,
+    finish = function(info) apply_workflow_finish(info) end,
+    candidates = collect_candidates,
+    now = os.time,
+    on_end = function()
+      if state.workflow == run then state.workflow = nil end
+    end,
+  }
 end
 
 function M.send(opts)
@@ -699,39 +836,63 @@ function M.run_workflow(opts, full_rest)
   output_append(user_lines(task, cmd_blocks))
 
   local run = { cancelled = false }
+  -- 新規実行は前回の復帰待ち状態を破棄する（解決・検証に失敗した場合は破棄しない）。
+  state.resume = nil
   state.workflow = run
   state.workflow_edit_start = nil
   local session_model = current_model(opts)
 
-  workflow.run(def, name, task_content, {
-    model_for = function(step)
-      return step.model or session_model
-    end,
-    request = function(step, user_text, cb)
-      if state.workflow ~= run then return end
-      run_request(opts, {
-        model = step.model or session_model,
-        system = build_system(state.system, step.persona, workflow.NOTICE),
-        messages = { { role = "user", content = user_text } },
-        label_prefix = step.name .. ": ",
-      }, cb)
-    end,
-    print = output_append,
-    mark_edit_start = function()
-      if state.output_buf and vim.api.nvim_buf_is_valid(state.output_buf) then
-        state.workflow_edit_start = vim.api.nvim_buf_line_count(state.output_buf)
-      end
-    end,
-    check_edit = function(text)
-      return diff.validate_edit_for_state(text, state)
-    end,
-    is_cancelled = function()
-      return run.cancelled
-    end,
-    on_end = function()
-      if state.workflow == run then state.workflow = nil end
-    end,
-  })
+  workflow.run(def, name, task_content, make_workflow_env(opts, run, session_model))
+end
+
+-- R: ABORT した workflow を保持状態から再開する。@ の再展開や def の再読込・再検証はしない。
+function M.resume_workflow(opts)
+  if state.job_id or state.workflow or state.resume_pending or not is_open() then return end
+  local resume = state.resume
+  if not resume then
+    vim.notify("No aborted workflow to resume", vim.log.levels.INFO, { title = "ai-chat" })
+    return
+  end
+
+  local function start(max_steps)
+    if state.resume ~= resume or state.job_id or state.workflow then return end
+    state.resume = nil
+    local run = { cancelled = false }
+    state.workflow = run
+    local hud = state.hud
+    workflow.run(resume.def, resume.name, resume.task, make_workflow_env(opts, run, current_model(opts)), {
+      start_index = resume.index,
+      is_retry = resume.reason_kind ~= "maxSteps",
+      count = resume.count,
+      max_steps = max_steps or resume.max_steps,
+      vars = resume.vars,
+      elapsed_base = hud and hud.elapsed or 0,
+      usage_base = hud and hud.usage or nil,
+    })
+  end
+
+  -- max_steps だけは上限をユーザー入力で決めてから、未実行の次 step を新規実行扱いで再開する。
+  if resume.reason_kind ~= "maxSteps" then
+    start(nil)
+    return
+  end
+
+  state.resume_pending = true
+  vim.ui.input({
+    prompt = ("New max steps for workflow '%s' (current %d): "):format(resume.name, resume.max_steps),
+    default = tostring(resume.max_steps + 10),
+  }, function(input)
+    state.resume_pending = nil
+    if state.resume ~= resume or state.job_id or state.workflow then return end
+    local trimmed = vim.trim(input or "")
+    if trimmed == "" then return end
+    local value = tonumber(trimmed)
+    if not value or value ~= math.floor(value) or value <= resume.count then
+      vim.notify("Invalid max steps; resume cancelled", vim.log.levels.WARN, { title = "ai-chat" })
+      return
+    end
+    start(value)
+  end)
 end
 
 function M.apply_block_at_cursor()
@@ -752,16 +913,7 @@ function M.apply_all_blocks()
     vim.notify("No code blocks in chat", vim.log.levels.WARN, { title = "ai-chat" })
     return
   end
-  state.diff_queue = blocks
-  local function next_one()
-    if not state.diff_queue or #state.diff_queue == 0 then
-      state.diff_queue = nil
-      return
-    end
-    local b = table.remove(state.diff_queue, 1)
-    diff.show_diff_for_block(b, state, next_one)
-  end
-  next_one()
+  open_diff_queue(blocks)
 end
 
 -- gH: カーソル下の 1 ブロックの SEARCH/REPLACE ペアを 1 つずつ確認して適用する。

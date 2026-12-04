@@ -7,7 +7,11 @@ function handlers.clear(state, _, _, ctx)
   state.last_prompt = nil
   state.summary = nil
   state.workflow_edit_start = nil
+  state.hud = nil
+  state.resume = nil
+  state.resume_pending = nil
   ctx.append_output_lines({ "", "--- cleared ---", "" })
+  ctx.update_output_winbar()
 end
 
 function handlers.quit(_, _, _, ctx)
