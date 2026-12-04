@@ -215,4 +215,28 @@ return {
     assert(text:find("- A Name: ", 1, true), text)
     assert(not text:find(string.rep("x", 301), 1, true), text)
   end,
+  ["front matter: block scalars are joined into one line"] = function()
+    local cwd, home = roots()
+    write(
+      home .. "/.claude/skills/b/SKILL.md",
+      "---\nname: b\ndescription: |\n  line one\n\n  line two\nother: >-\n  folded\n  text\n---\nBODY"
+    )
+    local list = skills.scan(cwd, home)
+    eq(#list, 1)
+    eq(list[1].description, "line one line two")
+    eq(list[1].body, "BODY")
+  end,
+
+  ["front matter: non-block indented line stays invalid"] = function()
+    local cwd, home = roots()
+    write(home .. "/.claude/skills/m/SKILL.md", "---\nname: m\ndescription: d\nmetadata:\n  k: v\n---\nB")
+    eq(#skills.scan(cwd, home), 0)
+    eq(skills.resolve("m", cwd, home).error, "invalid")
+  end,
+
+  ["front matter: empty block scalar is missing description"] = function()
+    local cwd, home = roots()
+    write(home .. "/.claude/skills/e/SKILL.md", "---\nname: e\ndescription: |\n---\nB")
+    eq(skills.resolve("e", cwd, home).error, "invalid")
+  end,
 }

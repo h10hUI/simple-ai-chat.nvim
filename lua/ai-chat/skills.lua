@@ -37,7 +37,7 @@ local function is_simple_name(name)
     and not name:find("[/\\]")
 end
 
--- front matter は行頭 `key: value` だけを読む。複数行 YAML は解決できないため無効にする。
+-- front matter は行頭 `key: value` と `|` / `>` のブロックスカラーだけを読む。それ以外のインデント行は無効にする。
 local function parse_front_matter(lines)
   if #lines == 0 or vim.trim(lines[1]) ~= "---" then
     return nil, "missing front matter"
@@ -52,13 +52,26 @@ local function parse_front_matter(lines)
   if not close then return nil, "unterminated front matter" end
 
   local meta = {}
-  for i = 2, close - 1 do
+  local i = 2
+  while i < close do
     local line = lines[i]
     if line:match("^%s+%S") then
       return nil, "unsupported multi-line front matter"
     end
     local key, value = line:match("^([%w_-]+):%s*(.*)$")
-    if key then meta[key] = unquote(vim.trim(value)) end
+    i = i + 1
+    if key and value:match("^[|>][+-]?%s*$") then
+      -- ブロックスカラー: 直後のインデント行（空行を含む）を空白 1 つで連結する。
+      local parts = {}
+      while i < close and (lines[i] == "" or lines[i]:match("^%s")) do
+        local text = vim.trim(lines[i])
+        if text ~= "" then table.insert(parts, text) end
+        i = i + 1
+      end
+      meta[key] = table.concat(parts, " ")
+    elseif key then
+      meta[key] = unquote(vim.trim(value))
+    end
   end
 
   return {
