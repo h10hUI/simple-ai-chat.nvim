@@ -115,7 +115,7 @@ deno/
 | `<Esc>` | 出力ペインにフォーカス |
 | `<C-j>` | 出力ペインにフォーカス（`<Esc>` と同じ。normal モード） |
 | `<Up>` / `<Down>` | プロンプト履歴 |
-| `<C-x><C-o>` | 入力補完（`/` コマンド名、`@` トークン、`@file:` パス、`@skill:` スキル名） |
+| `<C-x><C-o>` | 入力補完（`/` コマンド名、`@` トークン、`@file:` パス、`@tree:` ディレクトリ、`@skill:` スキル名。`@grep:` は候補なし） |
 
 補完は入力バッファの `omnifunc`（`v:lua.require'ai-chat.completion'.omnifunc`）で提供する。グローバルのマップ（fzf-complete 等）に奪われないよう、入力バッファに限り `<C-x><C-o>` をバッファローカルの noremap で固定する。それ以外の専用キーマップや自動ポップアップは追加しない。詳細は `doc/input-completion-spec.md`。
 
@@ -133,7 +133,9 @@ deno/
 | `@buf` | 現在のバッファ全体 |
 | `@bufs` | 開いているバッファをすべて渡す（`nofile` 系・不可視バッファは除外） |
 | `@sel` | 直前のビジュアル選択範囲 |
-| `@file:<path>` | 指定ファイルの内容 |
+| `@file:<path>` | 指定ファイルの内容。`*` `?` `[...]` `{...}` を含む場合は glob 展開（詳細は `doc/file-glob-spec.md`） |
+| `@tree` / `@tree:<dir>` | 作業ディレクトリ（または cwd 相対のサブディレクトリ）配下のファイル一覧（詳細は `doc/tree-grep-context-spec.md`） |
+| `@grep:<pattern>` | 作業ディレクトリを POSIX 拡張正規表現で検索した結果（詳細は `doc/tree-grep-context-spec.md`） |
 | `@diag` | 現在のバッファの LSP diagnostics |
 | `` @cmd:`<command>` `` | 外部コマンドの実行結果（詳細は `doc/cmd-context-spec.md`。スティッキー非対応） |
 | `@skill:<name>` | `~/.claude/skills/<name>/SKILL.md` または `<cwd>/.claude/skills/<name>/SKILL.md` の本文（詳細は `doc/skills-spec.md`） |
@@ -144,6 +146,9 @@ deno/
 @buf このコードをレビューして
 @sel この関数の型を修正して
 @file:src/main.ts このファイルのバグを探して
+@file:lua/ai-chat/*.lua このあたりの構成を説明して
+@tree このリポジトリの構成を説明して
+@grep:function この関数の使われ方を教えて
 @skill:pdf この PDF を要約して
 @diag エラーを直して
 ```
@@ -180,7 +185,8 @@ deno/
 - スティッキーコンテキストはセッションスコープ（チャットを閉じるとリセット）
 - プロンプト送信時、スティッキーのコンテキストをプロンプト先頭に自動付与する
 - プロンプト内で同じコンテキストタイプを明示した場合は重複させない
-- `@file:<path>` のスティッキーも可能
+- `@file:<path>`（glob 含む）・`@tree` / `@tree:<dir>`・`@grep:<pattern>` のスティッキーも可能
+- `@cmd:` は送信のたびに再実行される性質のためスティッキー非対応（`/pin` はエラーにする）
 
 ---
 
@@ -376,7 +382,7 @@ require('ai-chat').setup({
 
 **スコープ**
 
-- プロンプトをパースし `@buf` / `@bufs` / `@sel` / `@file:<path>` / `@diag` / `@skill:<name>` を実コンテンツに展開
+- プロンプトをパースし `@buf` / `@bufs` / `@sel` / `@file:<path>` / `@diag` / `@skill:<name>` を実コンテンツに展開（`@file:` の glob と `@tree` / `@grep:` は追加仕様。`doc/file-glob-spec.md` / `doc/tree-grep-context-spec.md`）
 - 各収集ロジック：現在バッファ、開いている可視バッファ、直前ビジュアル選択、ファイル読み込み、LSP diagnostics、スキル本文
 - ビジュアル選択中に `<leader>ac` でチャットを開いた場合、`@sel` を自動付与
 

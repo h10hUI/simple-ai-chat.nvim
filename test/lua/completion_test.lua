@@ -1,10 +1,11 @@
 local eq = require("helper").eq
 local completion = require("ai-chat.completion")
 
-local function deps(commands_list, files, skill_list)
+local function deps(commands_list, files, skill_list, dirs)
   return {
     command_names = function() return commands_list or {} end,
     file_complete = function() return files or {} end,
+    dir_complete = function() return dirs or {} end,
     skill_names = function() return skill_list or {} end,
   }
 end
@@ -31,6 +32,19 @@ return {
     eq({ completion.classify("x @file:lua/ai-", false) }, { "file", 8 })
   end,
 
+  ["classify: @tree: directories start after the colon"] = function()
+    eq({ completion.classify("@tree", false) }, { "token", 0 })
+    eq({ completion.classify("@tree:", false) }, { "tree", 6 })
+    eq({ completion.classify("@tree:lu", false) }, { "tree", 6 })
+    eq({ completion.classify("x @tree:lu", false) }, { "tree", 8 })
+  end,
+
+  ["classify: @grep: has no completion"] = function()
+    eq({ completion.classify("@grep:", false) }, { "none", -3 })
+    eq({ completion.classify("@grep:foo", false) }, { "none", -3 })
+    eq({ completion.classify("@gre", false) }, { "token", 0 })
+  end,
+
   ["classify: @skill: names start after the colon"] = function()
     eq({ completion.classify("@skill:", false) }, { "skill", 7 })
     eq({ completion.classify("@skill:pd", false) }, { "skill", 7 })
@@ -52,13 +66,20 @@ return {
     eq(completion.candidates("command", "", d), { "clear", "compact", "model", "retry", "system" })
   end,
 
-  ["candidates: seven tokens in fixed order filtered by prefix"] = function()
+  ["candidates: nine tokens in fixed order filtered by prefix"] = function()
     eq(completion.candidates("token", "@bu", deps()), { "@buf", "@bufs" })
     eq(completion.candidates("token", "@", deps()), {
-      "@buf", "@bufs", "@sel", "@diag", "@file:", "@cmd:", "@skill:",
+      "@buf", "@bufs", "@sel", "@diag", "@file:", "@tree", "@grep:", "@cmd:", "@skill:",
     })
     eq(completion.candidates("token", "@fi", deps()), { "@file:" })
+    eq(completion.candidates("token", "@tr", deps()), { "@tree" })
+    eq(completion.candidates("token", "@gr", deps()), { "@grep:" })
     eq(completion.candidates("token", "@sk", deps()), { "@skill:" })
+  end,
+
+  ["candidates: tree directories drop empty and whitespace entries"] = function()
+    local d = deps(nil, nil, nil, { "lua/", "with space", "", "doc/" })
+    eq(completion.candidates("tree", "", d), { "lua/", "doc/" })
   end,
 
   ["candidates: skill names filtered by prefix"] = function()
@@ -70,6 +91,13 @@ return {
   ["candidates: file paths drop empty and whitespace entries"] = function()
     local d = deps(nil, { "lua/ai-chat/", "with space", "", "lua/ai-chat/chat.lua" })
     eq(completion.candidates("file", "lua/ai-", d), { "lua/ai-chat/", "lua/ai-chat/chat.lua" })
+  end,
+
+  ["candidates: file completion still works for glob prefixes"] = function()
+    local d = deps(nil, { "lua/ai-chat/chat.lua", "lua/ai-chat/context.lua" })
+    eq(completion.candidates("file", "lua/ai-chat/*.lua", d),
+      { "lua/ai-chat/chat.lua", "lua/ai-chat/context.lua" })
+    eq({ completion.classify("@file:lua/ai-chat/*.lua", false) }, { "file", 6 })
   end,
 
   ["candidates: none yields an empty list"] = function()

@@ -140,8 +140,8 @@ workflows = {
 
 - 各 step は**独立したリクエスト**。`messages` は `instruction` 展開後の user 1 件のみで、チャットの `state.messages` は参照も更新もしない。step 間の受け渡しは `{task}` / `{previous_response}` / `{last_edit}` だけ。
 - `system` は `BASE_SYSTEM` + `CLAUDE.md` + step の `persona`（+ `/system` で設定されたテキスト）+ workflow 共通の注意書き。
-- workflow 共通の注意書き：`BASE_SYSTEM` は情報不足のときにユーザーへ `` @cmd:`...` `` の実行を依頼するよう AI に指示しているが、workflow の途中ではそれを受け取る人がいない。そこで各 step の `system` の末尾に「この workflow 中はコマンドを実行できず、実行の依頼もしない。与えられた情報だけで判断し、足りない情報があれば出力にその旨を明記する」という指示を自動で追加する。必要なコマンド出力は、ユーザーが task に `@cmd` で先に含めておく。
-- `@` コンテキスト（`@buf` / `@file` / `@cmd` など）は `/workflow` 実行時に**1 回だけ**展開して `{task}` に埋め込む。`@cmd` が step ごとに再実行されることはない。スティッキーも開始時に 1 回だけ付与する。
+- workflow 共通の注意書き：`BASE_SYSTEM` は情報不足のときにユーザーへ `` @cmd:`...` `` / `@tree` / `@grep:` の実行・展開を依頼するよう AI に指示しているが、workflow の途中ではそれを受け取る人がいない。そこで各 step の `system` の末尾に「この workflow 中はコマンドを実行できず、実行の依頼もしない。与えられた情報だけで判断し、足りない情報があれば出力にその旨を明記する」という指示を自動で追加する。必要なコマンド出力や探索結果は、ユーザーが task に `@cmd` / `@tree` / `@grep:` で先に含めておく。
+- `@` コンテキスト（`@buf` / `@file` / `@cmd` / `@tree` / `@grep:` など）は `/workflow` 実行時に**1 回だけ**展開して `{task}` に埋め込む。`@cmd` / `@tree` / `@grep:` が step ごとに再実行されることはない。スティッキーも開始時に 1 回だけ付与する。
 - step の実行中は通常のチャット送信と二重の `/workflow` を拒否する（`state.job_id` と同様のガード）。
 - `<C-c>`（`stop_job`）で実行中の step を停止し、workflow 全体を中断する。
 - 実行 step 数が `max_steps` に達したら `ABORT` する。
@@ -368,7 +368,7 @@ Lua 側のテスト基盤を、この機能に先立って導入する（実装�
 - `rules` のマーカーが取れなかった場合は推測せず `ABORT` する。
 - 次の step へは `on_complete`（Deno プロセス終了後）で進む。ストリーム完了（`on_done`）の時点では usage が未着のことがあり、次の step の出力に usage 行が混ざるため。
 - `@cmd` は workflow 開始時に 1 回だけ実行する（スティッキー非対応の方針は維持）。workflow 中は作業ツリーが変わらない（変更は `ga` / `gA` で適用されるまで反映されない）ため、step ごとに再実行しても同じ出力にしかならず、時間と副作用のコストだけが増える。全 step で 1 回のスナップショットを共有する。
-- workflow 中の AI による `@cmd` 実行依頼は、各 step の `system` で禁止する（受け取る人がいないため）。必要なコマンドはユーザーが task に先に含める。
+- workflow 中の AI による `@cmd` / `@tree` / `@grep:` の依頼は、各 step の `system`（`M.NOTICE`）で禁止する（受け取る人がいないため）。必要なコマンド出力や探索結果はユーザーが task に先に含める。
 - **`gA` の対象範囲**：workflow が implement / fix のように変更（SEARCH/REPLACE ブロック）を出す step を実行するたびに、その step の出力開始行を `state.workflow_edit_start` に記録する（上書き）。`gA` は `state.workflow_edit_start` があればそれ以降のブロックだけを対象にし、無ければ従来どおり全ブロックを対象にする。古い反復で出たブロックは適用されない。`/clear` と通常のチャット送信で `state.workflow_edit_start` をリセットする。
   - 「変更を出す step」は、step に `edits = true` を付けて明示する（ビルトインでは implement / fix）。
   - `ga`（カーソル位置のブロックのみ）は影響を受けない。
@@ -422,3 +422,5 @@ return {
 - [TAKT の紹介記事（Zenn）](https://zenn.dev/nrs/articles/c6842288a526d7)
 - `doc/deepseek-provider-spec.md`（`providers` によるモデルごとの接続先切り替え）
 - `doc/cmd-context-spec.md`（`@cmd` コンテキスト）
+- `doc/file-glob-spec.md`（`@file:` の glob 展開）
+- `doc/tree-grep-context-spec.md`（`@tree` / `@grep:` コンテキスト）

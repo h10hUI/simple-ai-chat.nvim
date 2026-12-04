@@ -9,7 +9,7 @@ plugin dependencies.
 ## Features
 
 - Two-pane chat window (output + input) with streaming responses
-- Context tokens for injecting code into prompts: `@buf`, `@bufs`, `@sel`, `@file:<path>`, `@diag`, `` @cmd:`<command>` ``, `@skill:<name>`
+- Context tokens for injecting code into prompts: `@buf`, `@bufs`, `@sel`, `@file:<path>` (with glob), `@tree`, `@tree:<dir>`, `@grep:<pattern>`, `@diag`, `` @cmd:`<command>` ``, `@skill:<name>`
 - Sticky context pinned across the session (shown in the input pane's winbar)
 - Slash commands: `/clear`, `/quit`, `/pin`, `/unpin`, `/model`, `/system`, `/retry`, `/compact`, `/skills`, `/workflow`
 - Skills from Claude Code skill directories (`~/.claude/skills`, `.claude/skills`) via `@skill:<name>`, with a skill index in normal-chat system prompts
@@ -22,7 +22,7 @@ plugin dependencies.
   candidates, and `R` to resume an aborted workflow from the held state
 - Diff-and-apply for AI-generated code blocks, with SEARCH/REPLACE patch format
 - Per-pair diff review with `gH` (adopt/reject each SEARCH/REPLACE pair)
-- Completion in the input pane via `<C-x><C-o>` (`/` commands, `@` tokens, `@file:` paths, `@skill:` names)
+- Completion in the input pane via `<C-x><C-o>` (`/` commands, `@` tokens, `@file:` paths, `@tree:` directories, `@skill:` names; no candidates after `@grep:`)
 - LSP diagnostics integration (Neovim builtin LSP + coc.nvim)
 - Per-model provider routing: switch between Claude and Anthropic-compatible
   endpoints (e.g. DeepSeek) with `/model`
@@ -159,16 +159,17 @@ the workflow definition.
 | `<Esc>` | normal | Focus output pane |
 | `<C-j>` | normal | Focus output pane |
 | `<Up>` / `<Down>` | normal | Prompt history |
-| `<C-x><C-o>` | insert | Complete `/` commands, `@` tokens, `@file:` paths, and `@skill:` names |
+| `<C-x><C-o>` | insert | Complete `/` commands, `@` tokens, `@file:` paths, `@tree:` directories, and `@skill:` names (none after `@grep:`) |
 
 Completion is provided through the input buffer's `omnifunc`. `<C-x><C-o>` is
 pinned with a buffer-local `noremap` in the input pane, so global insert-mode
 mappings (for example fzf-complete) cannot take it over; there is no other
 extra keymap and no automatic popup. At the start of the first line, `/` offers
 the slash command names. At a token boundary, `@` offers `@buf`, `@bufs`,
-`@sel`, `@diag`, `@file:`, `@cmd:`, and `@skill:`. After `@file:` it completes
-file paths from the current directory; after `@skill:` it completes the names
-of valid skills. See
+`@sel`, `@diag`, `@file:`, `@tree`, `@grep:`, `@cmd:`, and `@skill:`. After
+`@file:` it completes file paths (including glob input) from the current
+directory; after `@tree:` it completes directory paths; after `@skill:` it
+completes the names of valid skills; after `@grep:` it offers nothing. See
 [doc/input-completion-spec.md](doc/input-completion-spec.md).
 
 ### Context tokens
@@ -181,7 +182,9 @@ message sent to Claude:
 | `@buf` | The buffer focused before opening chat |
 | `@bufs` | All loaded regular buffers (visible or hidden) |
 | `@sel` | Last visual selection (auto-populated when chat is opened from visual mode) |
-| `@file:<path>` | Contents of the given file |
+| `@file:<path>` | Contents of the given file. With `*`, `?`, `[...]`, or `{...}`, expands as a glob (files only) |
+| `@tree` / `@tree:<dir>` | Sorted file list of the working directory or a cwd-relative subdirectory (git-aware, `.gitignore` respected) |
+| `@grep:<pattern>` | Search results from the working directory using POSIX extended regular expressions |
 | `@diag` | LSP diagnostics of the original buffer (Neovim builtin LSP + coc.nvim) |
 | `` @cmd:`<command>` `` | Output of an external command (run via `sh -c`, 10s timeout; not pinnable) |
 | `@skill:<name>` | Body of `~/.claude/skills/<name>/SKILL.md` or `<cwd>/.claude/skills/<name>/SKILL.md` (front matter stripped) |
@@ -190,6 +193,9 @@ Example:
 
 ```
 @diag fix all the errors please
+@file:lua/ai-chat/*.lua explain how these modules fit together
+@tree:doc list the documentation
+@grep:build_user_content where is this used?
 @cmd:`git diff --staged` write a commit message for this
 @skill:pdf summarize this PDF
 ```
@@ -201,8 +207,28 @@ seconds and is truncated at 100,000 bytes. Use backticks when the command
 contains spaces; a bare `@cmd:ls` also works. `@cmd` cannot be pinned, because
 pinned tokens would re-run on every send.
 
-The AI never runs commands itself. The built-in system prompt tells it to ask
-you to run `` @cmd:`...` `` when it needs command output.
+`@file:` with glob syntax expands in path order (files only, directories
+skipped) and attaches each matching file whole. It caps at 20 files / 200 KB
+and appends `[truncated: N file(s) omitted]`; no match yields
+`[Error: no files match: <pattern>]`. Single paths keep the original behavior.
+See [doc/file-glob-spec.md](doc/file-glob-spec.md).
+
+`@tree` lists files under the working directory and `@tree:<dir>` under a
+cwd-relative subdirectory. Inside a git repository it uses `git ls-files`
+(tracked plus untracked non-ignored files); otherwise it walks directories
+with `.git` and `node_modules` excluded. The list is flat and path-sorted, caps
+at 2,000 entries / 100 KB, and prints `(no files)` when empty.
+`@grep:<pattern>` searches the working directory as POSIX extended regular
+expressions (`git grep` inside repositories, falling back to `grep`), prints
+matches, and prints `(no matches)` when empty. Both stop after 10 seconds and
+append `[timeout after 10s]`; their results also appear in the output pane.
+`@tree` / `@grep:` can be pinned; `@cmd` cannot. See
+[doc/tree-grep-context-spec.md](doc/tree-grep-context-spec.md).
+
+The AI never runs commands or explores the filesystem itself. The built-in
+system prompt tells it to ask you to include `` @cmd:`...` ``, `@tree`, or
+`@grep:<pattern>` when it needs command output, a file list, or search
+results.
 
 ### Skills
 
@@ -282,9 +308,11 @@ approves or `max_steps` (default 10) is reached.
 
 - If the first word matches a workflow name it selects that workflow;
   otherwise the whole text is the task for `default`.
-- `@` context tokens (including `@cmd`) and sticky context are expanded once,
-  when the workflow starts. The AI cannot run commands during a workflow, so
-  put any command output it needs in the task (`` @cmd:`git diff` ``).
+- `@` context tokens (including `@cmd`, `@tree`, and `@grep:`) and sticky
+  context are expanded once, when the workflow starts. The AI cannot run
+  commands or explore during a workflow, so put any command output, file
+  lists, or search results it needs in the task (for example
+  `` @cmd:`git diff` ``, `@tree`, or `@grep:<pattern>`).
 - Transitions are decided by the plugin: a step with `rules` must end with a
   marker line such as `[APPROVE]` / `[REJECT]`. A missing or unknown marker
   aborts the workflow.
@@ -412,7 +440,9 @@ All conversation state lives in Lua.
 See [doc/spec.md](doc/spec.md) for the full specification,
 [doc/deepseek-provider-spec.md](doc/deepseek-provider-spec.md) for the provider
 routing design, [doc/cmd-context-spec.md](doc/cmd-context-spec.md) for the
-`@cmd` context token, [doc/workflow-spec.md](doc/workflow-spec.md) for
+`@cmd` context token, [doc/file-glob-spec.md](doc/file-glob-spec.md) for
+`@file:` globs, [doc/tree-grep-context-spec.md](doc/tree-grep-context-spec.md)
+for `@tree` / `@grep:`, [doc/workflow-spec.md](doc/workflow-spec.md) for
 workflows, [doc/retry-spec.md](doc/retry-spec.md) for `/retry`,
 [doc/compact-spec.md](doc/compact-spec.md) for `/compact`,
 [doc/skills-spec.md](doc/skills-spec.md) for `@skill:`,

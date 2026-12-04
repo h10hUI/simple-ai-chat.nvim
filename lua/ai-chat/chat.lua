@@ -29,6 +29,14 @@ local BASE_SYSTEM = [[
   @cmd:`<command>`
 
 ユーザーがこれをプロンプトに含めて送信すると、実行結果があなたに渡されます。
+
+ファイル一覧や検索結果が回答に必要なときも、自分で探索しようとせず、ユーザーに次のトークンをプロンプトへ含めるよう依頼してください。
+
+  @tree            （作業ディレクトリ全体のファイル一覧）
+  @tree:<dir>      （サブディレクトリ配下のファイル一覧）
+  @grep:<pattern>  （POSIX 拡張正規表現での検索。空白を含む検索は @cmd: を使う）
+
+ユーザーがこれらをプロンプトに含めて送信すると、展開結果があなたに渡されます。
 ]]
 
 -- /compact の要約生成にだけ使う system。BASE_SYSTEM / CLAUDE.md / persona / /system は混ぜない。
@@ -257,13 +265,44 @@ local function bufmap(buf, mode, lhs, rhs, desc)
   vim.keymap.set(mode, lhs, rhs, { buffer = buf, silent = true, desc = desc })
 end
 
+-- 末尾の日本語句読点だけをコードポイント単位で除去する。
+-- Lua の文字クラスはバイト単位のため、そのまま gsub すると末尾の「あ」なども壊れる。
+local TRAILING_JP_PUNCT = {
+  ["、"] = true, ["。"] = true, ["，"] = true, ["．"] = true,
+  ["）"] = true, ["」"] = true, ["】"] = true,
+}
+
+local function strip_trailing_jp_punct(token)
+  while #token > 0 do
+    local start = #token
+    while start > 1 do
+      local byte = token:byte(start)
+      if byte < 0x80 or byte >= 0xC0 then break end
+      start = start - 1
+    end
+    local last = token:sub(start)
+    if not TRAILING_JP_PUNCT[last] then break end
+    token = token:sub(1, start - 1)
+  end
+  return token
+end
+
 local function setup_output_keymaps(buf)
   bufmap(buf, "n", "i", focus_input, "ai-chat: focus input")
   bufmap(buf, "n", "<C-c>", function() M.stop_job() end, "ai-chat: stop streaming")
   bufmap(buf, "n", "gp", function()
     local word = vim.fn.expand("<cWORD>")
-    local cleaned = word:match("^(@[%w:/._%-]+)")
-    if cleaned then
+    local cleaned
+    -- @grep: は正規表現記号・日本語を含む任意パターンを保持し、末尾の日本語句読点だけ落とす。
+    local grep_token = word:match("^(@grep:%S*)")
+    if grep_token then
+      cleaned = strip_trailing_jp_punct(grep_token)
+    else
+      -- それ以外はパス・glob 文字だけで切り出し、後続の本文を取り込まない。
+      -- `,` は {a,b} glob、`$` は $ENV を欠かさないために含める。
+      cleaned = word:match("^(@[%w:/._%-%*%?%[%]{}~,$]+)")
+    end
+    if cleaned and #cleaned > 1 then
       require("ai-chat").pin(cleaned)
     end
   end, "ai-chat: pin context under cursor")
@@ -431,6 +470,7 @@ function M.stop_job()
 end
 
 function M.pin(token)
+  if not commands.is_pinnable(token) then return end
   if not state.stickies then state.stickies = {} end
   for _, s in ipairs(state.stickies) do
     if s == token then return end
@@ -451,15 +491,15 @@ local function apply_stickies(prompt)
   return table.concat(additions, " ") .. " " .. prompt
 end
 
--- 出力 buf に表示するユーザー発言（原文と @cmd の出力）。
+-- 出力 buf に表示するユーザー発言（原文と @cmd / @tree / @grep の展開結果）。
 -- suffix はヘッダのラベルで、nil なら `**You**:`、"(retry)" なら `**You** (retry):`。
-local function user_lines(prompt, cmd_blocks, suffix)
+local function user_lines(prompt, display_blocks, suffix)
   local lines = { "**You**" .. (suffix or "") .. ":", "" }
   for _, line in ipairs(vim.split(prompt, "\n", { plain = true })) do
     table.insert(lines, line)
   end
   table.insert(lines, "")
-  for _, block in ipairs(cmd_blocks) do
+  for _, block in ipairs(display_blocks) do
     for _, line in ipairs(vim.split(block, "\n", { plain = true })) do
       table.insert(lines, line)
     end
@@ -694,9 +734,9 @@ function M.send(opts)
 
   local effective_prompt = apply_stickies(prompt)
   local model = current_model(opts)
-  local user_content, cmd_blocks = context.build_user_content(effective_prompt, state)
+  local user_content, display_blocks = context.build_user_content(effective_prompt, state)
 
-  local out = user_lines(prompt, cmd_blocks)
+  local out = user_lines(prompt, display_blocks)
   table.insert(out, "**" .. model .. "**:")
   table.insert(out, "")
   output_append(out)
@@ -735,7 +775,7 @@ function M.retry(opts, full_rest)
   end
 
   local display_prompt
-  local cmd_blocks = {}
+  local display_blocks = {}
 
   if edited then
     -- 直近の 1 往復のうち user を取り除き、編集内容で置き換える。
@@ -746,7 +786,7 @@ function M.retry(opts, full_rest)
     display_prompt = text
     state.last_prompt = text
     local user_content
-    user_content, cmd_blocks = context.build_user_content(apply_stickies(text), state)
+    user_content, display_blocks = context.build_user_content(apply_stickies(text), state)
     table.insert(state.messages, { role = "user", content = user_content })
   else
     -- 保存済みの user content をそのまま再送する。@cmd の再実行や @ の再展開はしない。
@@ -756,7 +796,7 @@ function M.retry(opts, full_rest)
   state.history_index = nil
   state.workflow_edit_start = nil
 
-  local out = user_lines(display_prompt, cmd_blocks, edited and " (retry, edited)" or " (retry)")
+  local out = user_lines(display_prompt, display_blocks, edited and " (retry, edited)" or " (retry)")
   table.insert(out, "**" .. model .. "**:")
   table.insert(out, "")
   output_append(out)
@@ -838,9 +878,9 @@ function M.run_workflow(opts, full_rest)
     return
   end
 
-  -- @ コンテキスト（@cmd を含む）とスティッキーは開始時に 1 回だけ展開する
-  local task_content, cmd_blocks = context.build_user_content(apply_stickies(task), state)
-  output_append(user_lines(task, cmd_blocks))
+  -- @ コンテキスト（@cmd / @tree / @grep を含む）とスティッキーは開始時に 1 回だけ展開する
+  local task_content, display_blocks = context.build_user_content(apply_stickies(task), state)
+  output_append(user_lines(task, display_blocks))
 
   local run = { cancelled = false }
   -- 新規実行は前回の復帰待ち状態を破棄する（解決・検証に失敗した場合は破棄しない）。

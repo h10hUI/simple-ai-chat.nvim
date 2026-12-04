@@ -1,15 +1,17 @@
 local M = {}
 
--- 補完する @ トークン。extract_tokens が認識する 7 種類と一致させる。
-local TOKENS = { "@buf", "@bufs", "@sel", "@diag", "@file:", "@cmd:", "@skill:" }
+-- 補完する @ トークン。extract_tokens が認識する 9 種類と一致させる。
+local TOKENS = { "@buf", "@bufs", "@sel", "@diag", "@file:", "@tree", "@grep:", "@cmd:", "@skill:" }
 
 local FILE_PREFIX = "@file:"
+local TREE_PREFIX = "@tree:"
+local GREP_PREFIX = "@grep:"
 local SKILL_PREFIX = "@skill:"
 
 -- カーソル前の文字列を文脈に分類する純粋関数。
 -- before: 現在行の先頭からカーソルまで
 -- is_first_line: カーソルがバッファの 1 行目にあるか
--- 返り値: kind ("command" | "file" | "token" | "none"), start（0 始まりのバイト位置）
+-- 返り値: kind ("command" | "file" | "tree" | "skill" | "token" | "none"), start（0 始まりのバイト位置）
 function M.classify(before, is_first_line)
   before = before or ""
 
@@ -28,12 +30,22 @@ function M.classify(before, is_first_line)
     return "file", (tok_start - 1) + #FILE_PREFIX
   end
 
+  -- tree: @tree: の後ろはディレクトリ候補。token より先に判定する。
+  if tok_start and tok:sub(1, #TREE_PREFIX) == TREE_PREFIX then
+    return "tree", (tok_start - 1) + #TREE_PREFIX
+  end
+
+  -- grep: @grep: の後ろは候補を出さない（パターン入力のため）。
+  if tok_start and tok:sub(1, #GREP_PREFIX) == GREP_PREFIX then
+    return "none", -3
+  end
+
   -- skill: @skill: の後ろ。token より先に判定する。
   if tok_start and tok:sub(1, #SKILL_PREFIX) == SKILL_PREFIX then
     return "skill", (tok_start - 1) + #SKILL_PREFIX
   end
 
-  -- token: `@` が行頭または空白の直後にあり、7 種類のいずれかの接頭辞であること。
+  -- token: `@` が行頭または空白の直後にあり、9 種類のいずれかの接頭辞であること。
   if tok_start and tok:sub(1, 1) == "@" then
     local at_boundary = tok_start == 1 or before:sub(tok_start - 1, tok_start - 1):match("%s")
     if at_boundary then
@@ -73,6 +85,13 @@ function M.candidates(kind, prefix, deps)
         table.insert(out, path)
       end
     end
+  elseif kind == "tree" then
+    for _, path in ipairs(deps.dir_complete(prefix)) do
+      -- extract_tokens は @tree:(%S+) で解析するため、空文字と空白を含む候補は出さない。
+      if path ~= "" and not path:find("%s") then
+        table.insert(out, path)
+      end
+    end
   elseif kind == "skill" then
     for _, name in ipairs(deps.skill_names()) do
       -- extract_tokens は @skill:(%S+) で解析するため、空文字と空白を含む候補は出さない。
@@ -92,6 +111,9 @@ function M.default_deps()
     end,
     file_complete = function(prefix)
       return vim.fn.getcompletion(prefix, "file")
+    end,
+    dir_complete = function(prefix)
+      return vim.fn.getcompletion(prefix, "dir")
     end,
     skill_names = function()
       return require("ai-chat.skills").valid_names(vim.fn.getcwd())

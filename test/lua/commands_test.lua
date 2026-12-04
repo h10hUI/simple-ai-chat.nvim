@@ -141,6 +141,22 @@ return {
     assert(got == "extra", "full_rest mismatch: " .. tostring(got))
   end,
 
+  ["/pin accepts @tree and @grep, rejects @cmd"] = function()
+    local state = { stickies = {} }
+    local ctx, out = make_ctx()
+    commands.handle("/pin @tree @tree:lua @grep:foo @cmd:ls", state, ctx)
+    assert(vim.deep_equal(state.stickies, { "@tree", "@tree:lua", "@grep:foo" }),
+      "unexpected stickies: " .. vim.inspect(state.stickies))
+    assert_lines(out, { "", "[ERROR] @cmd cannot be pinned", "" })
+  end,
+
+  ["is_pinnable rejects only @cmd tokens"] = function()
+    assert(not commands.is_pinnable("@cmd:ls"), "@cmd:ls must not be pinnable")
+    assert(not commands.is_pinnable("@cmd:`ls`"), "backtick @cmd must not be pinnable")
+    assert(commands.is_pinnable("@tree"), "@tree must be pinnable")
+    assert(commands.is_pinnable("@grep:foo"), "@grep must be pinnable")
+  end,
+
   ["names returns sorted command names including retry and compact"] = function()
     local names = commands.names()
     assert(vim.deep_equal(names, {
