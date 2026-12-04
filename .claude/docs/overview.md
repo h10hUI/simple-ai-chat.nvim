@@ -269,6 +269,25 @@ require('ai-chat').setup({
 - スティッキーの `@tree` / `@grep:` / `@file:` は送信のたびに再展開される。
 - `@cmd:` は送信のたびに再実行される性質のためスティッキー非対応（`/pin` は `[ERROR] @cmd cannot be pinned` を出して無視する）。
 - `/workflow` では開始時に 1 回だけ付与する。
+- チャットを開くとき、`<cwd>/.ai-chat/stickies.yaml` があればプロジェクト既定スティッキーとして読み、`state.stickies` の初期値にする（下記「プロジェクト既定スティッキー」）。
+
+### プロジェクト既定スティッキー
+
+`<cwd>/.ai-chat/stickies.yaml` の `stickies:` リストを、チャットを開いた時点のスティッキー初期値にする。`/pin` / `/unpin` はセッションだけを変え、このファイルへは書き戻さない。開き直すとファイル由来の既定に戻る。
+
+```yaml
+# .ai-chat/stickies.yaml
+stickies:
+  - "@buf"
+  - "@file:lua/ai-chat/chat.lua"
+  - "@tree:lua"
+```
+
+- 対応するのは、空行・`#` 行コメント・`stickies:` キー・`- 値` のリスト項目だけ（値の前後の空白は除去、前後の `"` は外す）。
+- `stickies:` が無い、リストでない、サブセット外の記法（インライン配列・フロー記法・アンカー・複数ドキュメント等）を含む場合は、ファイル全体を無効として扱い、スティッキーは空にして警告を出す。
+- 有効トークンは 9 種のみ。`@file:` / `@grep:` / `@skill:` / `@tree:` の引数は必須（`@tree` 単独は有効）。`@cmd:` は不可（`[ERROR] @cmd cannot be pinned`）。
+- 有効トークンはファイル順で適用し、重複は初出のみ。無効トークンは 1 個ずつ警告してスキップする。
+- 読み込みは開くときだけで、再読込・キャッシュはしない。trust 未確認・読み取り失敗時はスティッキー空で通常どおり開き、警告を出力ペインに出す。
 
 ---
 
@@ -549,6 +568,7 @@ stderr にエラーメッセージを書き出し、非ゼロで終了する。L
 | `gH` | [hunk-apply-spec.md](hunk-apply-spec.md) |
 | 入力補完 | [input-completion-spec.md](input-completion-spec.md) |
 | `@skill:` / `/skills` | [skills-spec.md](skills-spec.md) |
+| プロジェクト既定スティッキー | [default-stickies-spec.md](default-stickies-spec.md) |
 
 ---
 

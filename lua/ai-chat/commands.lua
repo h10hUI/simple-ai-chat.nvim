@@ -31,10 +31,13 @@ function M.is_pinnable(token)
   return not token:find("^@cmd:")
 end
 
+-- /pin と既定スティッキー読み込み（stickies.notice_lines）が共有する拒否文言。
+M.CMD_PIN_ERROR = "[ERROR] @cmd cannot be pinned"
+
 function handlers.pin(state, args, _, ctx)
   for _, t in ipairs(args) do
     if not M.is_pinnable(t) then
-      ctx.append_output_lines({ "", "[ERROR] @cmd cannot be pinned", "" })
+      ctx.append_output_lines({ "", M.CMD_PIN_ERROR, "" })
     elseif not contains(state.stickies, t) then
       table.insert(state.stickies, t)
     end

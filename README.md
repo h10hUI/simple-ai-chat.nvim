@@ -179,6 +179,26 @@ last for the session (reset when the chat is closed).
 | Remove one | `/unpin @buf` |
 | Clear all | `/unpin` |
 
+A project can ship default stickies in `<cwd>/.ai-chat/stickies.yaml`. They seed
+the session when the chat opens:
+
+```yaml
+# .ai-chat/stickies.yaml
+stickies:
+  - "@buf"
+  - "@file:lua/ai-chat/chat.lua"
+  - "@tree:lua"
+```
+
+- Only a small YAML subset is read (`stickies:` + `- value` items, `#` comments).
+  Anything else ignores the whole file with a warning.
+- Invalid tokens (including `@cmd:` and arguments containing spaces) are skipped
+  one by one with a warning. `@sel` only has content in a session opened from a selection (otherwise a warning is shown).
+- Read once when the chat opens, through Neovim's trust check. `/pin` / `/unpin`
+  never write back to the file.
+
+Details: [default-stickies-spec.md](.claude/docs/default-stickies-spec.md).
+
 ### Slash commands
 
 | Command | Action |

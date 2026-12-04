@@ -6,6 +6,7 @@ local diff = require("ai-chat.diff")
 local workflow = require("ai-chat.workflow")
 local claude_md_loader = require("ai-chat.claude_md")
 local skills = require("ai-chat.skills")
+local stickies = require("ai-chat.stickies")
 
 local BASE_SYSTEM = [[
 ファイルを修正するときは、必ず次の SEARCH/REPLACE 形式のコードブロックで変更部分のみを返してください。ファイル全文を返す必要はありません。
@@ -328,7 +329,7 @@ local function setup_input_keymaps(buf)
   bufmap(buf, "n", "<Down>", function() M.history_next() end, "ai-chat: history next")
 end
 
-function M.open(opts)
+function M.open(opts, has_sel)
   if is_open() then
     focus_input()
     return
@@ -345,6 +346,12 @@ function M.open(opts)
   state.hud = nil
   state.resume = nil
   state.resume_pending = nil
+
+  -- プロジェクト既定スティッキーを初期値にする。読み込みは open 時だけ。
+  -- trust 確認のプロンプトが出うるので、ウィンドウ構築の前に読む。
+  -- 存在しない・trust 拒否・サブセット外でもチャットは通常どおり開き、警告だけ出す。
+  local loaded = stickies.load(vim.fn.getcwd())
+  state.stickies = loaded.tokens
 
   vim.cmd("topleft vsplit")
   state.output_win = vim.api.nvim_get_current_win()
@@ -392,6 +399,17 @@ function M.open(opts)
     buffer = state.input_buf, noremap = true, silent = true, desc = "ai-chat: omni completion",
   })
   vim.api.nvim_win_set_buf(state.input_win, state.input_buf)
+
+  local notices = stickies.notice_lines(loaded.notices)
+  if not has_sel and vim.tbl_contains(state.stickies, "@sel") then
+    table.insert(notices, stickies.SEL_WARNING)
+  end
+  if #notices > 0 then
+    local block = { "" }
+    vim.list_extend(block, notices)
+    table.insert(block, "")
+    output_append(block)
+  end
 
   update_winbar()
   update_output_winbar()
@@ -444,7 +462,7 @@ end
 function M.open_with_sel(opts, sel)
   local just_opened = not is_open()
   if just_opened then
-    M.open(opts)
+    M.open(opts, true)
   end
   state.sel = sel
   if state.input_buf and vim.api.nvim_buf_is_valid(state.input_buf) then

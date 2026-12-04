@@ -52,10 +52,11 @@ Neovim 上で動作する AI チャットプラグイン。**Lua（UI／Neovim �
 | `hunk-apply-spec.md` | `gH`（SEARCH/REPLACE ペア単位の確認と適用） |
 | `input-completion-spec.md` | 入力ペインの omnifunc 補完（`/` コマンド名、`@` トークン、`@file:` パス、`@tree:` ディレクトリ、`@skill:` 名。`@grep:` は候補なし） |
 | `skills-spec.md` | `@skill:<name>` によるスキル本文の展開、通常チャットの system へのスキル索引、`/skills`、`@skill:` の omnifunc 補完 |
+| `default-stickies-spec.md` | プロジェクト既定スティッキー（`<cwd>/.ai-chat/stickies.yaml` のサブセット YAML・トークン検証・trust・警告・セッション初期値） |
 
 ## リポジトリ構成と開発コマンド
 
-- ディレクトリ構成：`plugin/ai-chat.lua` / `lua/ai-chat/{init,chat,claude_md,commands,completion,context,diff,job,skills,workflow}.lua` / `deno/{main,api}.ts`。
+- ディレクトリ構成：`plugin/ai-chat.lua` / `lua/ai-chat/{init,chat,claude_md,commands,completion,context,diff,job,skills,stickies,workflow}.lua` / `deno/{main,api}.ts`。
 - Deno 側のタスクは `deno/deno.json` に定義されている（`run` / `fmt` / `lint` / `test`）。
 - Lua 側のテストは `test/lua/` の自前ランナーで実行する（リポジトリルートで `nvim --headless -u NONE -l test/lua/run.lua`。テストは `test/lua/*_test.lua`、外部プラグイン依存なし）。
 - Lua 側のリントは未導入。導入する際はこの CLAUDE.md にも追記すること。
