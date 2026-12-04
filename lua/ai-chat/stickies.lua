@@ -64,6 +64,7 @@ function M.parse(lines)
   local seen_key = false
   local in_stickies = false
   for _, line in ipairs(lines) do
+    line = line:gsub("\r$", "") -- CRLF 対応
     if vim.trim(line) == "" then
       -- 空行は許容
     elseif line:match("^%s*#") then
@@ -77,7 +78,8 @@ function M.parse(lines)
         -- stickies: の行に値がある（インライン配列・マップ）記法はサブセット外。
         if key_value ~= "" then return nil end
       else
-        local raw = line:match("^%s*%-%s+(.*)$")
+        -- 値なしの "-" も空値として扱い、トークン単位の警告にする。
+        local raw = line:match("^%s*%-%s+(.*)$") or line:match("^%s*%-$") and ""
         if raw == nil or not in_stickies then return nil end
         local value = parse_scalar(raw)
         if value == nil then return nil end
@@ -109,6 +111,9 @@ function M.validate(raw_tokens)
   if cmd then table.insert(notices, 1, { kind = "cmd" }) end
   return { tokens = tokens, notices = notices }
 end
+
+-- 選択範囲なしで開いたセッションに @sel が既定スティッキーとして入っているときの警告。
+M.SEL_WARNING = "[ERROR] @sel in " .. M.PATH .. " has no selection (open the chat from a visual selection)"
 
 -- 警告種別を出力ペインの [ERROR] 行にする。/pin と同じ文言は commands と共有する。
 function M.notice_lines(notices)

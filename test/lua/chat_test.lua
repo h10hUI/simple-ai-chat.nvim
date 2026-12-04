@@ -1205,6 +1205,30 @@ return {
     end)
   end,
 
+  ["@sel default sticky warns when opened without a selection"] = function()
+    with_stickies("stickies:\n  - \"@sel\"\n  - \"@buf\"\n", true, function()
+      open()
+      assert(out_text():find(stickies.SEL_WARNING, 1, true), out_text())
+      eq(winbar(find_win("ai-chat-input")), "📌 @sel @buf")
+    end)
+  end,
+
+  ["@sel default sticky does not warn when opened with a selection"] = function()
+    with_stickies("stickies:\n  - \"@sel\"\n", true, function()
+      chat.close()
+      reset()
+      chat.open_with_sel(OPTS, { path = "a.lua", ft = "lua", body = "x" })
+      eq(out_text():find(stickies.SEL_WARNING, 1, true), nil)
+    end)
+  end,
+
+  ["no @sel warning without the sticky"] = function()
+    with_stickies("stickies:\n  - \"@buf\"\n", true, function()
+      open()
+      eq(out_text():find("no selection", 1, true), nil)
+    end)
+  end,
+
   ["absent default stickies add no warning"] = function()
     with_stickies(nil, false, function()
       open()

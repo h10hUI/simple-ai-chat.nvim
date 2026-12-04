@@ -190,16 +190,14 @@ stickies:
   - "@tree:lua"
 ```
 
-Only this small YAML subset is supported: blank lines, `#` line comments, the
-`stickies:` key, and `- value` items (leading whitespace allowed; surrounding
-`"` stripped). If `stickies:` is missing, is not a list, or the file uses other
-YAML syntax, the whole file is ignored with a warning. Valid tokens are the nine
-context kinds (`@buf`, `@bufs`, `@sel`, `@diag`, `@tree`, `@file:<path>`,
-`@grep:<pattern>`, `@skill:<name>`, `@tree:<dir>`); `@file:`/`@grep:`/`@skill:`/
-`@tree:` need a non-empty argument and `@cmd:` is not allowed. Invalid tokens are
-skipped individually with a warning. The file is read only when the chat opens
-(through the trust check), and `/pin` / `/unpin` never write back to it, so
-reopening restores the file defaults.
+- Only a small YAML subset is read (`stickies:` + `- value` items, `#` comments).
+  Anything else ignores the whole file with a warning.
+- Invalid tokens (including `@cmd:` and arguments containing spaces) are skipped
+  one by one with a warning. `@sel` only has content in a session opened from a selection (otherwise a warning is shown).
+- Read once when the chat opens, through Neovim's trust check. `/pin` / `/unpin`
+  never write back to the file.
+
+Details: [default-stickies-spec.md](.claude/docs/default-stickies-spec.md).
 
 ### Slash commands
 

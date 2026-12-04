@@ -74,6 +74,21 @@ stickies:
     eq(stickies.parse(lines("stickies:\n  - @buf\nstickies:\n  - @tree")), nil)
   end,
 
+  ["parse accepts CRLF line endings"] = function()
+    eq(stickies.parse(lines('stickies:\r\n  - "@buf"\r\n  - @tree\r\n')), { "@buf", "@tree" })
+  end,
+
+  ["parse treats a bare dash as an empty value"] = function()
+    eq(stickies.parse(lines("stickies:\n  - @buf\n  -")), { "@buf", "" })
+    eq(stickies.parse(lines("stickies:\n  - @buf\n  - ")), { "@buf", "" })
+  end,
+
+  ["validate warns per token for an empty value and keeps the rest"] = function()
+    local result = stickies.validate({ "@buf", "" })
+    eq(result.tokens, { "@buf" })
+    eq(result.notices, { { kind = "token", token = "" } })
+  end,
+
   ["parse rejects an item before the key"] = function()
     eq(stickies.parse(lines("- @buf\nstickies:")), nil)
   end,
