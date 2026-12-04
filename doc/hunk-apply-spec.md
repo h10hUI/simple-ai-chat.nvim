@@ -19,7 +19,7 @@
 - 既存の `gA`: `chat.lua:611` の `apply_all_blocks`、`state.diff_queue`、`state.workflow_edit_start` による範囲限定は変えない。
 - 既存関数 `show_diff_for_block` / `apply_block_at_cursor` / `apply_all_blocks` の関数本体は変更しない。ペア単位の確認は新しい関数として追加する。
 - 全文置換形式（SEARCH/REPLACE マーカーが無いブロック）の扱いは変えない。
-- `@` コンテキストの 6 種類、入力ペインのキーマップ、Deno / プロトコル、出力ペインの仕様は変えない。
+- `@` コンテキストの 7 種類、入力ペインのキーマップ、Deno / プロトコル、出力ペインの仕様は変えない。
 
 ## 設計
 

@@ -82,4 +82,4 @@ CLAUDE.md の本文中の `@<path>` を、そのファイルの内容で置き�
 - 読み込み対象は `~/.claude/CLAUDE.md` + プロジェクト（`<cwd>/CLAUDE.md` or `<cwd>/.claude/CLAUDE.md`）。親ディレクトリの CLAUDE.md は読まない。
 - `.claude/**` のその他のファイルは `@import` で参照されたときのみ読み込む。ディレクトリスキャンはしない。
 - `@import` は再帰（最大深さ 5）、循環・不在は原文のまま残す。
-- `CLAUDE.local.md` / `settings.json` / `agents/` / `commands/` / `skills/` は対象外。
+- `CLAUDE.local.md` / `settings.json` / `agents/` / `commands/` は対象外。`skills/` も CLAUDE.md の import 対象外（スキルは `@skill:<name>` として別機能で扱う。`doc/skills-spec.md`）。

@@ -19,8 +19,9 @@ Neovim 上で動作する AI チャットプラグイン。**Lua（UI／Neovim �
   - `doc/retry-spec.md`：`/retry`（直近要求の再生成。`/retry <text>` で置き換え）。
   - `doc/compact-spec.md`：`/compact`（会話履歴の要約と system への引き継ぎ）。
   - `doc/hunk-apply-spec.md`：`gH`（SEARCH/REPLACE ペア単位の確認と適用）。
-  - `doc/input-completion-spec.md`：入力ペインの omnifunc 補完（`/` コマンド名、`@` トークン、`@file:` パス）。
-- ディレクトリ構成：`plugin/ai-chat.lua` / `lua/ai-chat/{init,chat,claude_md,commands,completion,context,diff,job,workflow}.lua` / `deno/{main,api}.ts`。
+  - `doc/input-completion-spec.md`：入力ペインの omnifunc 補完（`/` コマンド名、`@` トークン、`@file:` パス、`@skill:` 名）。
+  - `doc/skills-spec.md`：`@skill:<name>` によるスキル本文の展開、通常チャットの system へのスキル索引、`/skills`、`@skill:` の omnifunc 補完。
+- ディレクトリ構成：`plugin/ai-chat.lua` / `lua/ai-chat/{init,chat,claude_md,commands,completion,context,diff,job,skills,workflow}.lua` / `deno/{main,api}.ts`。
 - Deno 側のタスクは `deno/deno.json` に定義されている（`run` / `fmt` / `lint` / `test`）。Lua 側のテストは `test/lua/` の自前ランナーで実行する（リポジトリルートで `nvim --headless -u NONE -l test/lua/run.lua`。テストは `test/lua/*_test.lua`、外部プラグイン依存なし）。Lua 側のリントは未導入。導入する際はこの CLAUDE.md にも追記すること。
 
 ## アーキテクチャの肝
@@ -34,13 +35,14 @@ Neovim 上で動作する AI チャットプラグイン。**Lua（UI／Neovim �
 - 外部コマンドの実行は Lua 側（`@cmd`）だけで行う。AI の応答に含まれるコマンドの自動実行（tool use）はしない。必要なときは AI がユーザーに `` @cmd:`...` `` の実行を依頼する（`BASE_SYSTEM` で指示）。
 
 - 要約（`/compact`）も Lua 側の状態として保持する（`state.summary`）。通常チャットと `/retry` の system にだけ `## これまでの会話の要約` として挿入し、`/workflow` の step には渡さない。要約生成自体は専用の `COMPACT_SYSTEM` を使い、CLAUDE.md・persona・`/system` を混ぜない。
+- スキル索引は通常チャットの送信時だけ system に挿入し、workflow の step system と `/compact` の要約生成には渡さない。`@skill:<name>` は workflow のタスク本文で開始時に 1 回だけ展開され、展開済みのタスクが全 step に渡る。同名スキルは personal 優先（`~/.claude/skills/<name>/SKILL.md`）で、personal が無効なら有効な project（`<cwd>/.claude/skills/<name>/SKILL.md`）へフォールバックする。
 - workflow の HUD / 再開状態も Lua 側の `state` だけが保持する（`state.hud` / `state.resume` / `state.resume_pending`）。HUD は `state.hud` の写像として出力ペインの winbar に出す。`R`（出力ペイン限定）は直近の workflow が ABORT のときだけ有効で、`@` の再展開・`@cmd` の再実行・workflow 定義の再読込はしない。`max_steps` 超過での ABORT は上限をユーザー入力で決めて次の未実行 step から、それ以外は失敗した step を同じ `count` で再実行する。`/clear`・チャットを開き直す・新規 `/workflow` で再開状態は破棄される。
 - workflow 終了時の適用候補は `state.workflow_edit_start` 以降の SEARCH/REPLACE ブロックのみ（`nil` なら候補なし）。候補があるとき、チャットペインにフォーカスしていれば既存の `gA` キュー経路で diff を開く。**自動適用は決してしない**。
 - `/retry` は引数なしだと保存済みの user content を再送する（`@` の再展開・`@cmd` の再実行はしない）。古い assistant 応答は置き換え、user を二重に積まない。`/retry` と `/compact` は実行中ジョブ（`state.job_id` / `state.workflow`）がある間は何もしない。
 
 ## 守るべき設計ルール
 
-- **コンテキストは `@` プレフィックスで明示指定する方式のみ**。自動挿入はしない。対応タイプは `@buf` / `@bufs` / `@sel` / `@file:<path>` / `@diag` / `` @cmd:`<command>` `` の 6 種。新しいタイプを足す際は spec.md の表を更新する。
+- **コンテキストは `@` プレフィックスで明示指定する方式のみ**。自動挿入はしない。対応タイプは `@buf` / `@bufs` / `@sel` / `@file:<path>` / `@diag` / `` @cmd:`<command>` `` / `@skill:<name>` の 7 種。新しいタイプを足す際は spec.md の表を更新する。
 - `@cmd` はスティッキー非対応（送信のたびに再実行されるため）。出力はチャット出力ペインにも表示する。
 - スティッキーコンテキストは**セッションスコープ**（チャットを閉じたらリセット）。プロンプト送信時に先頭へ自動付与するが、ユーザーが本文中で明示指定したものと重複させない。
 - **差分適用のコードブロックヘッダは ` ```<lang>:<path> ` 形式**でファイルパスを指定する規約（例: ` ```lua:lua/ai-chat/chat.lua `）。ヘッダにパスが無い場合は、チャットを開く直前にフォーカスしていた編集バッファを対象とする。AI への指示プロンプトにもこの規約を含める想定。

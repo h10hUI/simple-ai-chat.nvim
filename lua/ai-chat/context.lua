@@ -1,5 +1,7 @@
 local M = {}
 
+local skills = require("ai-chat.skills")
+
 local SEVERITY_NAME = { "ERROR", "WARN", "INFO", "HINT" }
 
 local function buf_path(buf)
@@ -95,6 +97,18 @@ local function context_sel(state)
   local header = state.sel.path or ""
   if state.sel.range then header = header .. ":" .. state.sel.range end
   return fence(state.sel.ft or "", header, state.sel.body or "")
+end
+
+-- スキルは名前で解決し、本文だけをフェンスする。未知・不正は送信を止めずエラーマーカーにする。
+local function context_skill(name)
+  local result = skills.resolve(name, vim.fn.getcwd())
+  if result.skill then
+    return fence("markdown", result.skill.path, result.skill.body)
+  end
+  if result.error == "invalid" then
+    return "[Error: invalid skill: " .. name .. ": " .. (result.reason or "invalid SKILL.md") .. "]"
+  end
+  return "[Error: unknown skill: " .. name .. "]"
 end
 
 local function context_file(path)
@@ -231,6 +245,16 @@ local function extract_tokens(prompt)
       table.insert(order, { kind = "file", arg = path, key = key })
     end
   end
+  for name in prompt:gmatch("@skill:(%S+)") do
+    name = name:gsub("[,.;:!?)%]、。）]+$", "")
+    if name == "" then goto continue end
+    local key = "@skill:" .. name
+    if not seen[key] then
+      seen[key] = true
+      table.insert(order, { kind = "skill", arg = name, key = key })
+    end
+    ::continue::
+  end
   for token in prompt:gmatch("@(%w+)") do
     if token == "bufs" or token == "buf" or token == "sel" or token == "diag" then
       local key = "@" .. token
@@ -261,6 +285,8 @@ function M.build_user_content(prompt, state)
       body = context_diag(state)
     elseif t.kind == "file" then
       body = context_file(t.arg)
+    elseif t.kind == "skill" then
+      body = context_skill(t.arg)
     elseif t.kind == "cmd" then
       local display
       body, display = context_cmd(t.arg)

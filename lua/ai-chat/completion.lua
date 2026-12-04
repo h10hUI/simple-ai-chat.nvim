@@ -1,9 +1,10 @@
 local M = {}
 
--- 補完する @ トークン。extract_tokens が認識する 6 種類と一致させる。
-local TOKENS = { "@buf", "@bufs", "@sel", "@diag", "@file:", "@cmd:" }
+-- 補完する @ トークン。extract_tokens が認識する 7 種類と一致させる。
+local TOKENS = { "@buf", "@bufs", "@sel", "@diag", "@file:", "@cmd:", "@skill:" }
 
 local FILE_PREFIX = "@file:"
+local SKILL_PREFIX = "@skill:"
 
 -- カーソル前の文字列を文脈に分類する純粋関数。
 -- before: 現在行の先頭からカーソルまで
@@ -27,7 +28,12 @@ function M.classify(before, is_first_line)
     return "file", (tok_start - 1) + #FILE_PREFIX
   end
 
-  -- token: `@` が行頭または空白の直後にあり、6 種類のいずれかの接頭辞であること。
+  -- skill: @skill: の後ろ。token より先に判定する。
+  if tok_start and tok:sub(1, #SKILL_PREFIX) == SKILL_PREFIX then
+    return "skill", (tok_start - 1) + #SKILL_PREFIX
+  end
+
+  -- token: `@` が行頭または空白の直後にあり、7 種類のいずれかの接頭辞であること。
   if tok_start and tok:sub(1, 1) == "@" then
     local at_boundary = tok_start == 1 or before:sub(tok_start - 1, tok_start - 1):match("%s")
     if at_boundary then
@@ -67,6 +73,13 @@ function M.candidates(kind, prefix, deps)
         table.insert(out, path)
       end
     end
+  elseif kind == "skill" then
+    for _, name in ipairs(deps.skill_names()) do
+      -- extract_tokens は @skill:(%S+) で解析するため、空文字と空白を含む候補は出さない。
+      if name ~= "" and not name:find("%s") and name:sub(1, #prefix) == prefix then
+        table.insert(out, name)
+      end
+    end
   end
 
   return out
@@ -79,6 +92,9 @@ function M.default_deps()
     end,
     file_complete = function(prefix)
       return vim.fn.getcompletion(prefix, "file")
+    end,
+    skill_names = function()
+      return require("ai-chat.skills").valid_names(vim.fn.getcwd())
     end,
   }
 end

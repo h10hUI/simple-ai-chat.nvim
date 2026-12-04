@@ -115,7 +115,7 @@ deno/
 | `<Esc>` | 出力ペインにフォーカス |
 | `<C-j>` | 出力ペインにフォーカス（`<Esc>` と同じ。normal モード） |
 | `<Up>` / `<Down>` | プロンプト履歴 |
-| `<C-x><C-o>` | 入力補完（`/` コマンド名、`@` トークン、`@file:` パス） |
+| `<C-x><C-o>` | 入力補完（`/` コマンド名、`@` トークン、`@file:` パス、`@skill:` スキル名） |
 
 補完は入力バッファの `omnifunc`（`v:lua.require'ai-chat.completion'.omnifunc`）で提供する。グローバルのマップ（fzf-complete 等）に奪われないよう、入力バッファに限り `<C-x><C-o>` をバッファローカルの noremap で固定する。それ以外の専用キーマップや自動ポップアップは追加しない。詳細は `doc/input-completion-spec.md`。
 
@@ -136,6 +136,7 @@ deno/
 | `@file:<path>` | 指定ファイルの内容 |
 | `@diag` | 現在のバッファの LSP diagnostics |
 | `` @cmd:`<command>` `` | 外部コマンドの実行結果（詳細は `doc/cmd-context-spec.md`。スティッキー非対応） |
+| `@skill:<name>` | `~/.claude/skills/<name>/SKILL.md` または `<cwd>/.claude/skills/<name>/SKILL.md` の本文（詳細は `doc/skills-spec.md`） |
 
 ### 例
 
@@ -143,6 +144,7 @@ deno/
 @buf このコードをレビューして
 @sel この関数の型を修正して
 @file:src/main.ts このファイルのバグを探して
+@skill:pdf この PDF を要約して
 @diag エラーを直して
 ```
 
@@ -197,10 +199,13 @@ deno/
 | `/retry` | 直近の通常チャット要求を、履歴を重複させずに再生成 |
 | `/retry <text>` | 直近の user プロンプトを `<text>` に置き換えて再生成 |
 | `/compact` | 会話履歴を要約し、以降の通常チャットの system に引き継ぐ |
+| `/skills` | 利用可能なスキルと探索元（personal / project）を表示 |
 
 `/retry` は引数なしでは保存済みの user content をそのまま再送し、`@` の再展開や `@cmd` の再実行はしない。`/retry <text>` は通常送信と同じ経路（スティッキー・`@` 展開）を通る。どちらも古い assistant 応答を置き換え、user を二重に積まない。詳細は `doc/retry-spec.md`。
 
 `/compact` は専用の system で `state.messages` を要約し、成功したら `state.summary` に保存して `state.messages` を空にする。通常チャットと `/retry` の system には `## これまでの会話の要約` として挿入されるが、`/workflow` の step には渡さない。空の要約・引数あり・履歴なしはエラーになる。詳細は `doc/compact-spec.md`。
+
+スキルは `@skill:<name>` で明示したときだけ本文を展開する。通常チャットの system には、有効なスキルがあるときだけ `## 利用可能なスキル`（名前・説明・`@skill:` の案内）を挿入する。`/workflow` の step と `/compact` の要約生成には挿入しない。自動起動はしない。詳細は `doc/skills-spec.md`。
 
 ---
 
@@ -286,10 +291,12 @@ SEARCH 文字列がファイル内に見つからない場合は通知してタ�
 
 <state.summary（存在すれば。通常チャットと /retry のみ。workflow には渡さない）>
 
+<スキル一覧（有効なスキルがあるときだけ。通常チャットのみ。workflow には渡さない）>
+
 <ユーザーが /system で設定した内容（存在すれば）>
 ```
 
-`/compact` の要約生成だけは、この構造を使わず専用の `COMPACT_SYSTEM` を system にする（CLAUDE.md・persona・`/system` を混ぜない）。
+`/compact` の要約生成だけは、この構造を使わず専用の `COMPACT_SYSTEM` を system にする（CLAUDE.md・persona・スキル一覧・`/system` を混ぜない）。
 
 ---
 
@@ -369,13 +376,13 @@ require('ai-chat').setup({
 
 **スコープ**
 
-- プロンプトをパースし `@buf` / `@bufs` / `@sel` / `@file:<path>` / `@diag` を実コンテンツに展開
-- 各収集ロジック：現在バッファ、開いている可視バッファ、直前ビジュアル選択、ファイル読み込み、LSP diagnostics
+- プロンプトをパースし `@buf` / `@bufs` / `@sel` / `@file:<path>` / `@diag` / `@skill:<name>` を実コンテンツに展開
+- 各収集ロジック：現在バッファ、開いている可視バッファ、直前ビジュアル選択、ファイル読み込み、LSP diagnostics、スキル本文
 - ビジュアル選択中に `<leader>ac` でチャットを開いた場合、`@sel` を自動付与
 
 **完了条件**
 
-- 5 種すべて単独・組み合わせで動き、Anthropic に渡る `messages` に正しく含まれる
+- 上記の全種別が単独・組み合わせで動き、Anthropic に渡る `messages` に正しく含まれる
 
 ### Step 4: スティッキーコンテキスト・スラッシュコマンド
 

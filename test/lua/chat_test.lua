@@ -2,6 +2,7 @@ local eq = require("helper").eq
 local job = require("ai-chat.job")
 local chat = require("ai-chat.chat")
 local claude_md = require("ai-chat.claude_md")
+local skills = require("ai-chat.skills")
 local diff = require("ai-chat.diff")
 
 -- job.start を同期スタブに差し替え、送信 payload とコールバックを観測する。
@@ -431,6 +432,117 @@ return {
     assert(not calls[3].req.payload.system:find("## これまでの会話の要約\n\n", 1, true),
       "workflow must not receive the summary")
     deliver("done")
+  end,
+
+  ["normal chat system includes the skill index"] = function()
+    open()
+    with_stub(skills, "prompt_index", function() return "SKILL_INDEX_MARKER" end, function()
+      send("hello")
+    end)
+    assert(last_payload().system:find("SKILL_INDEX_MARKER", 1, true), "skill index missing")
+    deliver("hi")
+  end,
+
+  ["workflow steps do not receive the skill index"] = function()
+    open()
+    with_stub(skills, "prompt_index", function() return "SKILL_INDEX_MARKER" end, function()
+      chat.run_workflow(workflow_opts({ r = W_RULES }), "r go")
+    end)
+    eq(#calls, 1)
+    assert(not calls[1].req.payload.system:find("SKILL_INDEX_MARKER", 1, true),
+      "workflow must not receive the skill index")
+    deliver("ok\n[APPROVE]")
+  end,
+
+  ["skill index sits after the summary and before the user system"] = function()
+    open()
+    send("hello")
+    deliver("a1")
+    chat.compact(OPTS, "")
+    deliver("SUMMARY-TEXT")
+    send("/system USER_SYSTEM")
+    local sys
+    with_stub(skills, "prompt_index", function() return "SKILL_INDEX_MARKER" end, function()
+      with_stub(claude_md, "read", function() return "CLAUDE_MD_MARKER" end, function()
+        send("next")
+        sys = last_payload().system
+      end)
+    end)
+    local claude_at = sys:find("CLAUDE_MD_MARKER", 1, true)
+    local summary_at = sys:find("## これまでの会話の要約\n\n", 1, true)
+    local index_at = sys:find("SKILL_INDEX_MARKER", 1, true)
+    local user_at = sys:find("USER_SYSTEM", 1, true)
+    assert(claude_at and summary_at and index_at and user_at,
+      "missing CLAUDE.md, summary, skill index, or user system")
+    assert(claude_at < summary_at and summary_at < index_at and index_at < user_at,
+      "expected CLAUDE.md < summary < skill index < user system")
+    deliver("a2")
+  end,
+
+  ["@skill: expands the body into the user content"] = function()
+    open()
+    with_stub(skills, "resolve", function(name)
+      eq(name, "pdf")
+      return { skill = {
+        key = "pdf",
+        name = "PDF",
+        description = "d",
+        body = "SKILL_BODY",
+        path = "/x/SKILL.md",
+        source = "personal",
+      } }
+    end, function()
+      send("@skill:pdf explain")
+    end)
+    local content = calls[1].req.payload.messages[1].content
+    assert(content:find("<context @skill:pdf>", 1, true), content)
+    assert(content:find("SKILL_BODY", 1, true), content)
+    assert(content:find("\n\n@skill:pdf explain", 1, true), content)
+    deliver("ok")
+  end,
+
+  ["unknown @skill: sends an error marker and keeps the prompt"] = function()
+    open()
+    with_stub(skills, "resolve", function() return { error = "unknown" } end, function()
+      send("@skill:nope hello")
+    end)
+    local content = calls[1].req.payload.messages[1].content
+    assert(content:find("[Error: unknown skill: nope]", 1, true), content)
+    assert(content:find("hello", 1, true), content)
+    deliver("ok")
+  end,
+
+  ["workflow task @skill: is expanded once at the start"] = function()
+    open()
+    local seen = {}
+    with_stub(skills, "resolve", function(name)
+      table.insert(seen, name)
+      return { skill = {
+        key = "pdf",
+        name = "PDF",
+        description = "d",
+        body = "SKILL_BODY",
+        path = "/x/SKILL.md",
+        source = "personal",
+      } }
+    end, function()
+      chat.run_workflow(workflow_opts({ w = W_COMPLETE }), "w @skill:pdf go")
+    end)
+    eq(seen, { "pdf" })
+    assert(calls[1].req.payload.messages[1].content:find("SKILL_BODY", 1, true),
+      "first step missing the skill body")
+    deliver("A-out")
+    eq(seen, { "pdf" })
+    assert(calls[2].req.payload.messages[1].content:find("B A-out", 1, true))
+    deliver("ok\n[APPROVE]")
+  end,
+
+  ["no @skill: token means no skill body in the payload"] = function()
+    open()
+    send("hello")
+    assert(not last_payload().messages[1].content:find("<context @skill:", 1, true),
+      "skill body must not be added without a token")
+    deliver("hi")
   end,
 
   ["gH without a block notifies"] = function()
