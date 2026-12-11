@@ -13,7 +13,7 @@ vim.api.nvim_create_user_command("AiChatToggle", lazy_call("toggle_focus"), {
 
 -- vim.g.ai_chat_default_keymaps = 0 のときだけ既定キーマップを作らない。
 -- 未設定・0 以外では従来どおり作る。ユーザーコマンドは設定に関係なく常に作る。
-if vim.g.ai_chat_default_keymaps ~= 0 then
+if vim.g.ai_chat_default_keymaps ~= 0 and vim.g.ai_chat_default_keymaps ~= false then
   vim.keymap.set("n", "<leader>ac", lazy_call("toggle_focus"), { desc = "ai-chat: open / toggle focus" })
   vim.keymap.set("n", "<leader>aq", lazy_call("close"), { desc = "ai-chat: close" })
 

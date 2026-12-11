@@ -74,8 +74,15 @@ defaults before the plugin loads:
 vim.g.ai_chat_default_keymaps = 0
 ```
 
-`0` disables the defaults; leaving it unset or setting any other value keeps
-them. User commands (`:AiChatOpen` etc.) are always created.
+`0` (or `false`) disables the defaults; leaving it unset or setting any other
+value keeps them. User commands (`:AiChatOpen` etc.) are always created, so you
+can map them to any keys you like:
+
+```lua
+vim.g.ai_chat_default_keymaps = 0
+vim.keymap.set("n", "<leader>cc", "<Cmd>AiChatToggle<CR>", { desc = "ai-chat: toggle" })
+vim.keymap.set("n", "<leader>cq", "<Cmd>AiChatClose<CR>", { desc = "ai-chat: close" })
+```
 
 ## Quick start
 
