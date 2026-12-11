@@ -362,6 +362,10 @@ const x = 2;
 ````
 
 - A block may hold several pairs. A block without markers replaces the whole file.
+- A non-empty SEARCH that matches more than once in the target is not applied
+  (the first match is not replaced). The error reports the match count and asks
+  for surrounding context to make the SEARCH unique. An empty SEARCH is exempt
+  and still creates content.
 - A path that names a loaded buffer is applied to that buffer: SEARCH matching,
   the left side of the diff, edit checks and the apply all use the buffer
   contents (including unsaved edits). The buffer stays modified and the file on

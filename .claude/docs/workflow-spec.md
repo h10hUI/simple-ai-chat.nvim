@@ -284,7 +284,7 @@ gA で適用候補を確認できます（自動適用はしません）。 | gA
   - `M.hud_text(hud)`：HUD スナップショットを winbar 用の 1 行にする。
   - `M.summary_lines(info)`：COMPLETE / ABORT 共通の終了サマリ行。
   - `M.abort_kind(step, marker)`：ABORT の内部理由（`apiError` は chat 側、`markerMissing` / `maxSteps` / `userStop` / `abortRequested` の判定）。復帰位置の決定にだけ使う。
-- `diff.validate_edit(text, read_target)`：AI の出力に対する機械検査（LLM は使わない）。検査項目は、閉じていないフェンス／コードブロックが 1 つも無い／SEARCH/REPLACE のマーカーの欠落・順序違い／SEARCH が対象の現在内容に存在しない（複数ブロックは逐次適用）。対象の解決は `ga` / `gA` と同じ（パス指定 or チャットを開く直前の編集バッファ。取得できなければ存在確認は省く）。
+- `diff.validate_edit(text, read_target)`：AI の出力に対する機械検査（LLM は使わない）。検査項目は、閉じていないフェンス／コードブロックが 1 つも無い／SEARCH/REPLACE のマーカーの欠落・順序違い／SEARCH が対象の現在内容に存在しない／空でない SEARCH が対象の現在内容で複数箇所に一致する（複数ブロックは逐次適用）。対象の解決は `ga` / `gA` と同じ（パス指定 or チャットを開く直前の編集バッファ。取得できなければ存在確認は省く）。
 - `M.validate(def)`：定義の検証（steps が空／step 名の重複・予約語／必須フィールド欠落／`next`・`rules` の遷移先が存在しない／マーカー名が大文字でない／`max_steps` が不正）。実行前に呼び、問題があれば `[ERROR]` を表示して実行しない。
 - `M.next_step(def, step, marker)`：次の遷移先（step 名 / `COMPLETE` / `ABORT`）と ABORT の理由を返す純粋関数。
 - `M.build_instruction(step, vars)`：`instruction` の展開と、`rules` があるときのマーカー指示の追記。

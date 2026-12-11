@@ -35,6 +35,11 @@ local function start_job(callbacks)
   })
 end
 
+-- on_stdout に渡る data と同じ形（行のリスト）へ変換する。
+local function chunk(s)
+  return vim.split(s, "\n", { plain = true })
+end
+
 return {
   ["stderr: USAGE line split across two chunks is notified once"] = function()
     local usage, errors = {}, {}
@@ -85,5 +90,91 @@ return {
       opts.on_exit(nil, 0, nil)
     end)
     eq(errors, { "tail without newline" })
+  end,
+
+  ["stdout: newline-free chunk is emitted before the next chunk"] = function()
+    local emitted = {}
+    with_job_stub(function(get_opts)
+      start_job({ on_text = function(t) table.insert(emitted, t) end })
+      local opts = get_opts()
+      opts.on_stdout(nil, chunk("hello"), nil)
+      eq(emitted, { "hello" })
+    end)
+  end,
+
+  ["stdout: marker alone emits no text and completes once"] = function()
+    local emitted, done = {}, 0
+    with_job_stub(function(get_opts)
+      start_job({
+        on_text = function(t) table.insert(emitted, t) end,
+        on_done = function() done = done + 1 end,
+      })
+      local opts = get_opts()
+      opts.on_stdout(nil, chunk("\n[DONE]\n"), nil)
+      eq(emitted, {})
+      eq(done, 1)
+    end)
+  end,
+
+  ["stdout: held marker prefix is flushed when deno exits without the marker"] = function()
+    local emitted = {}
+    with_job_stub(function(get_opts)
+      start_job({ on_text = function(t) table.insert(emitted, t) end })
+      local opts = get_opts()
+      opts.on_stdout(nil, chunk("abc\n["), nil)
+      eq(table.concat(emitted), "abc")
+      opts.on_exit(nil, 1, nil)
+    end)
+    eq(table.concat(emitted), "abc\n[")
+  end,
+
+  ["stdout: marker split at any boundary never leaks and completes once"] = function()
+    local marker = "\n[DONE]\n"
+    for b = 1, #marker - 1 do
+      local emitted, done = {}, 0
+      with_job_stub(function(get_opts)
+        start_job({
+          on_text = function(t) table.insert(emitted, t) end,
+          on_done = function() done = done + 1 end,
+        })
+        local opts = get_opts()
+        opts.on_stdout(nil, chunk("abc" .. marker:sub(1, b)), nil)
+        opts.on_stdout(nil, chunk(marker:sub(b + 1)), nil)
+      end)
+      eq(table.concat(emitted), "abc")
+      eq(done, 1)
+    end
+  end,
+
+  ["stdout: held marker prefix is flushed when text does not complete the marker"] = function()
+    local emitted, done = {}, 0
+    with_job_stub(function(get_opts)
+      start_job({
+        on_text = function(t) table.insert(emitted, t) end,
+        on_done = function() done = done + 1 end,
+      })
+      local opts = get_opts()
+      opts.on_stdout(nil, chunk("abc\n[D"), nil)
+      opts.on_stdout(nil, chunk("ef"), nil)
+    end)
+    eq(table.concat(emitted), "abc\n[Def")
+    eq(done, 0)
+  end,
+
+  ["stdout: text after the marker is discarded and later chunks are ignored"] = function()
+    local emitted, done = {}, 0
+    with_job_stub(function(get_opts)
+      start_job({
+        on_text = function(t) table.insert(emitted, t) end,
+        on_done = function() done = done + 1 end,
+      })
+      local opts = get_opts()
+      opts.on_stdout(nil, chunk("abc\n[DONE]\nignored"), nil)
+      eq(table.concat(emitted), "abc")
+      eq(done, 1)
+      opts.on_stdout(nil, chunk("later"), nil)
+      eq(table.concat(emitted), "abc")
+      eq(done, 1)
+    end)
   end,
 }
