@@ -174,14 +174,39 @@ local function parse_search_replace(body_lines)
   return pairs_list
 end
 
-local function apply_pairs(current_lines, pairs_list)
+-- needle が text に一致する開始位置の数を数える。1 文字ずつずらして重なりも数える。
+local function count_matches(text, needle)
+  local count = 0
+  local pos = 1
+  while true do
+    local s = text:find(needle, pos, true)
+    if not s then break end
+    count = count + 1
+    pos = s + 1
+  end
+  return count
+end
+
+-- base_index は pairs_list 先頭ペアの通し番号。エラー文言のペア番号に使う。
+local function apply_pairs(current_lines, pairs_list, base_index)
+  base_index = base_index or 1
   local text = table.concat(current_lines, "\n")
   for i, pair in ipairs(pairs_list) do
+    local block_index = base_index + i - 1
     local search_text = table.concat(pair.search, "\n")
     local replace_text = table.concat(pair.replace, "\n")
+    -- 空の SEARCH は新規ファイル作成用なので一意性検査の対象外とする。
+    if search_text ~= "" then
+      local matches = count_matches(text, search_text)
+      if matches >= 2 then
+        return nil, string.format(
+          "SEARCH block #%d matched %d places in target; add surrounding context to make the SEARCH unique",
+          block_index, matches)
+      end
+    end
     local s, e = text:find(search_text, 1, true)
     if not s then
-      return nil, string.format("SEARCH block #%d not found in target", i)
+      return nil, string.format("SEARCH block #%d not found in target", block_index)
     end
     text = text:sub(1, s - 1) .. replace_text .. text:sub(e + 1)
   end
@@ -492,10 +517,10 @@ function M.review_block_pairs(block, state, deps)
     local pair = pairs_list[i]
     local index = i
     i = i + 1
-    local candidate, err = apply_pairs(working, { pair })
+    local candidate, err = apply_pairs(working, { pair }, index)
     if err then
-      -- SEARCH が見つからないペアは却下として数え、残りの確認を続行する。
-      notify("ai-chat diff: SEARCH block #" .. index .. " not found in target", vim.log.levels.ERROR)
+      -- SEARCH が見つからない、または複数一致するペアは却下として数え、残りの確認を続行する。
+      notify("ai-chat diff: " .. err, vim.log.levels.ERROR)
       rejected = rejected + 1
       vim.schedule(step)
       return
