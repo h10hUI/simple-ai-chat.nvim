@@ -16,7 +16,25 @@ end
 
 function M.start(opts)
   local stdout_buf = ""
+  local stderr_buf = ""
   local done_emitted = false
+
+  -- 完結した行だけを解釈する。改行を持たない末尾は次のチャンクへ持ち越す。
+  local function handle_stderr_lines(text)
+    local errors = {}
+    for line in text:gmatch("([^\n]+)\n") do
+      local trimmed = line:gsub("^%s+", ""):gsub("%s+$", "")
+      if #trimmed > 0 then
+        local usage_json = trimmed:match("^USAGE:(.+)$")
+        if usage_json then
+          if opts.on_usage then opts.on_usage(usage_json) end
+        else
+          table.insert(errors, trimmed)
+        end
+      end
+    end
+    if #errors > 0 then opts.on_error(table.concat(errors, "\n")) end
+  end
 
   local host = "api.anthropic.com"
   local env = nil
@@ -61,22 +79,18 @@ function M.start(opts)
     end,
     on_stderr = function(_, data, _)
       if not data then return end
-      local raw = table.concat(data, "\n")
-      local errors = {}
-      for line in (raw .. "\n"):gmatch("([^\n]+)\n") do
-        local trimmed = line:gsub("^%s+", ""):gsub("%s+$", "")
-        if #trimmed > 0 then
-          local usage_json = trimmed:match("^USAGE:(.+)$")
-          if usage_json then
-            if opts.on_usage then opts.on_usage(usage_json) end
-          else
-            table.insert(errors, trimmed)
-          end
-        end
+      stderr_buf = stderr_buf .. table.concat(data, "\n")
+      local last_nl = find_last_newline(stderr_buf)
+      if last_nl then
+        handle_stderr_lines(stderr_buf:sub(1, last_nl))
+        stderr_buf = stderr_buf:sub(last_nl + 1)
       end
-      if #errors > 0 then opts.on_error(table.concat(errors, "\n")) end
     end,
     on_exit = function(_, code, _)
+      if #stderr_buf > 0 then
+        handle_stderr_lines(stderr_buf .. "\n")
+        stderr_buf = ""
+      end
       if code ~= 0 and not done_emitted then
         opts.on_error("deno exited with code " .. code)
       end

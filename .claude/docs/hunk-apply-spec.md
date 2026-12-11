@@ -13,15 +13,34 @@
 ## 変更不要な箇所
 
 - コードブロックの検出とヘッダ解釈: `lua/ai-chat/diff.lua:3` の `parse_header`、`diff.lua:11` の `parse_blocks`、`diff.lua:50` の `find_all_blocks`、`diff.lua:55` の `find_block_at_cursor`。ヘッダは ` ```<lang>:<path> `、パスが無い場合はチャットを開く直前にフォーカスしていた編集バッファ（`state.origin_win`）を対象にする。
-- 対象解決: `diff.lua:83` の `resolve_target`、`diff.lua:160` の `read_target_lines`、`diff.lua:170` の `apply`。
+- 対象からの読み書き: `diff.lua` の `read_target_lines`（バッファは `nvim_buf_get_lines`、パスは `readfile`）と `apply`（バッファは `nvim_buf_set_lines` のみ、パスは `writefile`）の分岐。対象の解決（`resolve_target`）は「対象の解決」節のとおりバッファ優先へ変更する。
 - ペアの走査と適用: `diff.lua:104` の `scan_search_replace`、`diff.lua:140` の `parse_search_replace`、`diff.lua:146` の `apply_pairs`。
-- 既存の `ga`: `chat.lua:600` の `apply_block_at_cursor` と `diff.lua:231` の `show_diff_for_block` の観測可能な挙動（vimdiff タブ、`<CR>` 適用、`q` キャンセル、`]]` / `[[`、`Applied: ...` 通知）は変えない。
+- 既存の `ga`: `chat.lua:600` の `apply_block_at_cursor` と `diff.lua:231` の `show_diff_for_block` の観測可能な挙動（vimdiff タブ、`<CR>` 適用、`q` キャンセル、`]]` / `[[`）は変えない。適用後の通知は対象の解決に従う（ロード済みバッファなら `Applied to buffer`、ディスクなら `Applied: <path>`）。
 - 既存の `gA`: `chat.lua:611` の `apply_all_blocks`、`state.diff_queue`、`state.workflow_edit_start` による範囲限定は変えない。
-- 既存関数 `show_diff_for_block` / `apply_block_at_cursor` / `apply_all_blocks` の関数本体は変更しない。ペア単位の確認は新しい関数として追加する。
+- 既存関数 `apply_block_at_cursor` / `apply_all_blocks` の関数本体は変更しない。`show_diff_for_block` / `review_block_pairs` は対象解決の変更だけを受ける。ペア単位の確認は新しい関数として追加する。
 - 全文置換形式（SEARCH/REPLACE マーカーが無いブロック）の扱いは変えない。
 - `@` コンテキストの 7 種類、入力ペインのキーマップ、Deno / プロトコル、出力ペインの仕様は変えない。
 
 ## 設計
+
+### 対象の解決（ロード済みバッファ優先）
+
+パス付きブロックの対象は、次の順で解決する。
+
+1. ヘッダのパスを `resolve(fnamemodify(expand(path), ":p"))` で正規化した絶対パスにする。`resolve` はシンボリックリンクを解決する（macOS の `/var` → `/private/var` など、バッファ名が解決済みで保持されるため）。
+2. 正規化したパスと一致する**ロード済み**バッファを `nvim_list_bufs` の走査で探す（`nvim_buf_is_loaded` が真、バッファ名が空でない、名前の正規化が一致）。見つかればそのバッファを対象にする（`kind = "buf"`）。
+3. 見つからなければ従来どおりディスク上のファイルを対象にする（`kind = "path"`）。未ロードのファイルや新規ファイルがこれに当たる。
+
+バッファを対象にした場合:
+
+- SEARCH 照合・差分左側・適用前の検証・適用は、すべてバッファ内容（未保存の編集を含む）を使う。
+- 適用は `nvim_buf_set_lines` だけで行い、ディスクへは書き込まない。
+- 適用後のバッファは `modified` のまま残す（自動保存しない。保存はユーザーの `:w` に委ねる）。
+- 未保存の編集内容は適用結果に保持される（バッファ全体をディスク内容で置き換えない）。
+
+ディスクを対象にした場合は従来どおり読み書きする。ディスク適用時に同名の未ロードバッファを同期する既存挙動は、同じ正規化パスで比較して維持する。
+
+パスなしブロック（`state.origin_win` のバッファ）の解決と、diff の UI・キー（`<CR>` / `q` / `]]` / `[[`）は変更しない。
 
 ### 入口
 
@@ -97,7 +116,7 @@
 
 | ファイル | 変更内容 |
 | --- | --- |
-| `lua/ai-chat/diff.lua` | ペア単位の確認を新しい関数として追加する。既存の `resolve_target` / `scan_search_replace` / `parse_search_replace` / `apply_pairs` / `read_target_lines` / `apply` を再利用する。既存の `show_diff_for_block` は変更しない。タブ UI は新規関数側で組み立てる。 |
+| `lua/ai-chat/diff.lua` | `resolve_target` を「対象の解決」節のバッファ優先へ変更する（`normalize_path` と、ロード済みバッファを探す `find_loaded_buffer` を追加する）。ディスク適用時のバッファ同期は同じ正規化パスで比較する。ペア単位の確認を新しい関数として追加し、`scan_search_replace` / `parse_search_replace` / `apply_pairs` / `read_target_lines` / `apply` を再利用する。タブ UI は新規関数側で組み立てる。 |
 | `lua/ai-chat/chat.lua` | `setup_output_keymaps` に `gH` を追加し、`require("ai-chat").review_block_pairs_at_cursor()` を呼ぶ。`M.review_block_pairs_at_cursor()` を追加する。既存の `ga` / `gA` のキーマップと関数は変更しない。 |
 | `lua/ai-chat/init.lua` | `review_block_pairs_at_cursor` を公開する。 |
 | `plugin/ai-chat.lua` | 変更なし。 |
@@ -113,6 +132,7 @@
 - ペアごとの採用 / 却下は UI を含むため、`show_diff_for_block` 相当をスタブ化した確認と、実際の vimdiff タブの手動確認を分ける。
 - `ga` / `gA` の既存テストが通ることを確認する。
 - 同一の対象ファイル / バッファに対して `gH` で 1 ペアだけ採用し、その後の読み取りで採用分だけが反映されていることを確認する（存続する対象の連続観測）。
+- ロード済みバッファ優先の対象解決: 未保存編集のあるバッファへ `ga` / `gH` / 適用前検証を通すと、照合はバッファ内容（未保存編集を含む）を使い、適用後もバッファが `modified` のまま、ディスクは不変であること。ロード済みバッファが無いパスはディスクへ読み書きされること。
 
 ## 決定事項
 

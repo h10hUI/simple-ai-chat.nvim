@@ -2,7 +2,7 @@ local M = {}
 
 local default_opts = {
   model = "claude-sonnet-4-6",
-  max_tokens = 8096,
+  max_tokens = 8192,
   deno_script = nil,
   -- model 名が match にマッチしたら、その接続先を使う（どれにもマッチしなければ Anthropic）
   providers = {},

@@ -59,3 +59,6 @@ luac.out
 
 # Author Setting
 .env
+
+# ai-chat debug log
+nvim.log
