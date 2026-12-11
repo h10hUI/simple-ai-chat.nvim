@@ -116,6 +116,18 @@ return {
     end)
   end,
 
+  ["stdout: held marker prefix is flushed when deno exits without the marker"] = function()
+    local emitted = {}
+    with_job_stub(function(get_opts)
+      start_job({ on_text = function(t) table.insert(emitted, t) end })
+      local opts = get_opts()
+      opts.on_stdout(nil, chunk("abc\n["), nil)
+      eq(table.concat(emitted), "abc")
+      opts.on_exit(nil, 1, nil)
+    end)
+    eq(table.concat(emitted), "abc\n[")
+  end,
+
   ["stdout: marker split at any boundary never leaks and completes once"] = function()
     local marker = "\n[DONE]\n"
     for b = 1, #marker - 1 do

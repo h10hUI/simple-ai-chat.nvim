@@ -103,6 +103,11 @@ function M.start(opts)
         handle_stderr_lines(stderr_buf .. "\n")
         stderr_buf = ""
       end
+      -- 終端マーカーが来ないまま終了したら、マーカー断片として保留していた末尾を吐き出す。
+      if not done_emitted and #stdout_buf > 0 then
+        opts.on_text(stdout_buf)
+        stdout_buf = ""
+      end
       if code ~= 0 and not done_emitted then
         opts.on_error("deno exited with code " .. code)
       end
