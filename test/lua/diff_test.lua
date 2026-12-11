@@ -7,6 +7,15 @@ local function scratch(lines)
   return buf
 end
 
+-- 一時ファイルを開いたロード済みバッファに、ディスクと異なる未保存の内容を入れる。
+local function loaded_buf(path, disk_lines, unsaved_lines)
+  vim.fn.writefile(disk_lines, path)
+  local buf = vim.fn.bufadd(path)
+  vim.fn.bufload(buf)
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, unsaved_lines)
+  return buf
+end
+
 local LINES = {
   "intro",
   "```lua:a.lua", -- 2
@@ -319,6 +328,98 @@ return {
     eq(vim.fn.tabpagenr("$"), before_tabs)
     eq(applied, {})
     eq(notices, {})
+    os.remove(path)
+  end,
+
+  ["validate_edit_for_state: loaded buffer's unsaved content is used for SEARCH"] = function()
+    local path = vim.fn.tempname()
+    local buf = loaded_buf(path, { "disk", "old" }, { "unsaved", "old" })
+    local text = table.concat({
+      "```lua:" .. path,
+      "<<<<<<< SEARCH", "unsaved", "=======", "new", ">>>>>>> REPLACE", "```",
+    }, "\n")
+    eq(diff.validate_edit_for_state(text, nil), {})
+    local disk_problems = diff.validate_edit(text, function() return vim.fn.readfile(path) end)
+    eq(#disk_problems, 1)
+    assert(disk_problems[1]:find("not found", 1, true))
+    vim.cmd("bwipeout! " .. buf)
+    os.remove(path)
+  end,
+
+  ["show_diff_for_block: diffs the loaded buffer and CR applies to it, keeping it modified"] = function()
+    local path = vim.fn.tempname()
+    local buf = loaded_buf(path, { "disk", "old" }, { "unsaved", "old" })
+    local before_tabs = vim.fn.tabpagenr("$")
+    diff.show_diff_for_block({
+      path = path,
+      lang = "lua",
+      body_lines = { "<<<<<<< SEARCH", "unsaved", "=======", "new", ">>>>>>> REPLACE" },
+    }, nil, nil)
+
+    local left_buf, right_buf
+    for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+      local b = vim.api.nvim_win_get_buf(w)
+      local name = vim.api.nvim_buf_get_name(b)
+      if name:find("[ai-chat current]", 1, true) then left_buf = b end
+      if name:find("[ai-chat new]", 1, true) then right_buf = b end
+    end
+    assert(left_buf and right_buf)
+    -- 差分の左側（現状）がディスクではなくバッファ内容（未保存編集を含む）であること
+    eq(vim.api.nvim_buf_get_lines(left_buf, 0, -1, false), { "unsaved", "old" })
+
+    local cr
+    for _, m in ipairs(vim.api.nvim_buf_get_keymap(right_buf, "n")) do
+      if m.lhs == "<CR>" then cr = m end
+    end
+    assert(cr and cr.callback)
+    cr.callback()
+    for _ = 1, 20 do vim.wait(10) end
+
+    eq(vim.api.nvim_buf_get_lines(buf, 0, -1, false), { "new", "old" })
+    eq(vim.bo[buf].modified, true)
+    eq(vim.fn.readfile(path), { "disk", "old" })
+    eq(vim.fn.tabpagenr("$"), before_tabs)
+    vim.cmd("bwipeout! " .. buf)
+    os.remove(path)
+  end,
+
+  ["review_block_pairs: adopted pairs apply to the loaded buffer, not the disk"] = function()
+    local path = vim.fn.tempname()
+    local buf = loaded_buf(path, { "disk", "b" }, { "a", "b" })
+    diff.review_block_pairs(
+      { path = path, body_lines = {
+        "<<<<<<< SEARCH", "a", "=======", "A", ">>>>>>> REPLACE",
+      } },
+      nil,
+      {
+        notify = function() end,
+        confirm = function(_, _, _, cb) cb("adopt") end,
+      }
+    )
+    for _ = 1, 15 do vim.wait(10) end
+    eq(vim.api.nvim_buf_get_lines(buf, 0, -1, false), { "A", "b" })
+    eq(vim.bo[buf].modified, true)
+    eq(vim.fn.readfile(path), { "disk", "b" })
+    vim.cmd("bwipeout! " .. buf)
+    os.remove(path)
+  end,
+
+  ["review_block_pairs: path without a loaded buffer is written on disk"] = function()
+    local path = vim.fn.tempname()
+    vim.fn.writefile({ "a", "b" }, path)
+    eq(vim.fn.bufexists(path), 0)
+    diff.review_block_pairs(
+      { path = path, body_lines = {
+        "<<<<<<< SEARCH", "a", "=======", "A", ">>>>>>> REPLACE",
+      } },
+      nil,
+      {
+        notify = function() end,
+        confirm = function(_, _, _, cb) cb("adopt") end,
+      }
+    )
+    for _ = 1, 15 do vim.wait(10) end
+    eq(vim.fn.readfile(path), { "A", "b" })
     os.remove(path)
   end,
 }
