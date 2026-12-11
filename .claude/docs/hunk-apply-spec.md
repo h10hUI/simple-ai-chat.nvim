@@ -14,7 +14,7 @@
 
 - コードブロックの検出とヘッダ解釈: `lua/ai-chat/diff.lua:3` の `parse_header`、`diff.lua:11` の `parse_blocks`、`diff.lua:50` の `find_all_blocks`、`diff.lua:55` の `find_block_at_cursor`。ヘッダは ` ```<lang>:<path> `、パスが無い場合はチャットを開く直前にフォーカスしていた編集バッファ（`state.origin_win`）を対象にする。
 - 対象からの読み書き: `diff.lua` の `read_target_lines`（バッファは `nvim_buf_get_lines`、パスは `readfile`）と `apply`（バッファは `nvim_buf_set_lines` のみ、パスは `writefile`）の分岐。対象の解決（`resolve_target`）は「対象の解決」節のとおりバッファ優先へ変更する。
-- ペアの走査と適用: `diff.lua:104` の `scan_search_replace`、`diff.lua:140` の `parse_search_replace`、`diff.lua:146` の `apply_pairs`。
+- ペアの走査: `diff.lua` の `scan_search_replace`、`parse_search_replace`。`apply_pairs` は逐次適用の規則を保ちつつ、複数一致の検査を追加する（「複数一致の扱い」節）。
 - 既存の `ga`: `chat.lua:600` の `apply_block_at_cursor` と `diff.lua:231` の `show_diff_for_block` の観測可能な挙動（vimdiff タブ、`<CR>` 適用、`q` キャンセル、`]]` / `[[`）は変えない。適用後の通知は対象の解決に従う（ロード済みバッファなら `Applied to buffer`、ディスクなら `Applied: <path>`）。
 - 既存の `gA`: `chat.lua:611` の `apply_all_blocks`、`state.diff_queue`、`state.workflow_edit_start` による範囲限定は変えない。
 - 既存関数 `apply_block_at_cursor` / `apply_all_blocks` の関数本体は変更しない。`show_diff_for_block` / `review_block_pairs` は対象解決の変更だけを受ける。ペア単位の確認は新しい関数として追加する。
@@ -60,8 +60,8 @@
 
 1. 対象から現在の内容を読む（`read_target_lines`）。これを作業用テキスト `working` とする。
 2. ペアをブロック内の順に 1 つずつ処理する。ペア番号を `i`、総数を `t` とする。
-3. ペア `i` を作業用テキストに適用した結果 `candidate` を作る（`apply_pairs(working, { pair_i })` と同じ規則）。
-4. SEARCH が見つからない場合は、そのペアを却下として数え、`vim.notify("ai-chat diff: SEARCH block #<i> not found in target", ERROR)` を出して次へ進む。タブは開かない。
+3. ペア `i` を作業用テキストに適用した結果 `candidate` を作る（`apply_pairs(working, { pair_i }, i)` と同じ規則）。
+4. SEARCH が見つからない場合、または空でない SEARCH が作業用テキスト内で複数箇所に一致する場合は、そのペアを却下として数え、`vim.notify("ai-chat diff: <エラー内容>", ERROR)` を出して次へ進む。タブは開かない。エラー内容は `apply_pairs` が返す文言（SEARCH 不一致、または一致件数と一意化の案内）をそのまま使う。
 5. 見つかった場合は、`working` と `candidate` の vimdiff タブを開く。表示とキーは `ga` と同じ。
    - `<CR>`: 採用。右ペインのバッファ全体（ユーザーが編集していればその内容）を作業用テキスト `working` に採用する。採用数 `a` を 1 増やす。
    - `q`: 却下。`working` を変更しない。却下数 `r` を 1 増やす。
@@ -94,15 +94,26 @@
 | --- | --- |
 | 総数 `t` | ブロック内のペア数 |
 | 採用 `a` | `<CR>` で採用したペア数 |
-| 却下 `r` | `q` で却下したペア数 + SEARCH 不一致で却下したペア数 |
+| 却下 `r` | `q` で却下したペア数 + SEARCH 不一致または複数一致で却下したペア数 |
 | 不変条件 | `a + r = t`、`a >= 0`、`r >= 0`（形式仕様 `invPairDecisions`） |
+
+### 複数一致の扱い
+
+`apply_pairs` は各ペアを適用する直前に、直前までのペアを反映した作業用テキストに対して SEARCH 文字列の一致箇所数を数える。
+
+- 一致が 2 箇所以上なら、そのペアは置換せず、一致件数と「SEARCH に前後の context を足して一意にする」案内を含むエラーを返す。先頭一致だけを置換しない。
+- 空の SEARCH（新規ファイル作成用）は一意性検査の対象外とし、従来どおり REPLACE を適用する。
+- `ga` / `gA` / 差分表示: エラーを通知し、差分タブを開かない（従来の失敗時挙動）。
+- 適用前の機械検査（`validate_edit`）: 複数一致を問題として報告し、workflow の `{edit_check}` に載る。
+- `gH`: 複数一致のペアを「SEARCH が見つからない」場合と同じく却下として数え、残りのペアの確認を続行する（`a + r = t` を維持）。
+- 候補一覧を出してユーザーに選ばせる UI は設けない。
 
 ### 全体適用との関係
 
 - `gH` はカーソル下の 1 ブロックだけを対象にする。全ブロックをペア単位で処理する機能は提供しない。全ブロックをまとめて適用したい場合は既存の `gA` を使う。
 - `gH` は `state.diff_queue` を使わない。`gA` のキューと干渉しない。
 - `gH` の確認状態は呼び出しごとのローカル変数に閉じる。チャットを閉じる・別のブロックを選ぶなどで状態は破棄される。
-- `ga` / `gA` は従来どおり、SEARCH が 1 つでも見つからなければそのブロックの適用を中止する。`gH` だけが「そのペアを却下して続行」する。
+- `ga` / `gA` は従来どおり、SEARCH が 1 つでも見つからない、または空でない SEARCH が複数箇所に一致する場合はそのブロックの適用を中止する。`gH` だけが「そのペアを却下して続行」する。
 
 ### 形式仕様との対応
 
@@ -145,3 +156,7 @@
 - 右ペインの編集を `<CR>` で採用する挙動は `ga` と揃える。
 - ペア数と選択の永続化は行わない。呼び出しごとのローカル状態に閉じる。
 - 形式仕様の `pairTotal <= 3` はモデル検査の有限化。製品上のペア数上限は設けない。
+
+- 複数一致する SEARCH は「適用しないエラー」として扱い、候補選択 UI は設けない。
+- 一意性検査は空の SEARCH を除く。
+- 一致回数は各ペアの適用直前の作業用テキストに対して数える（直前のペアの置換結果を踏まえる）。

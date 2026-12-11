@@ -2,6 +2,16 @@ local M = {}
 
 local DONE_MARKER = "\n[DONE]\n"
 
+-- s の末尾が prefix の先頭部分（proper prefix）に一致する最長長を返す。
+-- 終端マーカーがチャンク境界で分割されても、その断片だけを次チャンクへ持ち越すために使う。
+local function longest_prefix_suffix(s, prefix)
+  local max = math.min(#prefix - 1, #s)
+  for k = max, 1, -1 do
+    if s:sub(-k) == prefix:sub(1, k) then return k end
+  end
+  return 0
+end
+
 local function find_last_newline(s)
   local last
   local i = 1
@@ -60,6 +70,8 @@ function M.start(opts)
   }, {
     env = env, -- 現在の環境変数にマージされる
     on_stdout = function(_, data, _)
+      -- 終端マーカー検出後の stdout は出力へ渡さず、完了通知も繰り返さない。
+      if done_emitted then return end
       if not data or #data == 0 then return end
       stdout_buf = stdout_buf .. table.concat(data, "\n")
       local done_idx = stdout_buf:find(DONE_MARKER, 1, true)
@@ -71,11 +83,11 @@ function M.start(opts)
         opts.on_done()
         return
       end
-      local last_nl = find_last_newline(stdout_buf)
-      if last_nl then
-        opts.on_text(stdout_buf:sub(1, last_nl))
-        stdout_buf = stdout_buf:sub(last_nl + 1)
-      end
+      -- マーカー途中の断片だけを次チャンクへ持ち越し、それ以外は改行を待たずに送出する。
+      local hold = longest_prefix_suffix(stdout_buf, DONE_MARKER)
+      local emit = stdout_buf:sub(1, #stdout_buf - hold)
+      if #emit > 0 then opts.on_text(emit) end
+      stdout_buf = stdout_buf:sub(#stdout_buf - hold + 1)
     end,
     on_stderr = function(_, data, _)
       if not data then return end

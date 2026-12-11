@@ -422,4 +422,132 @@ return {
     eq(vim.fn.readfile(path), { "A", "b" })
     os.remove(path)
   end,
+
+  ["validate_edit: ambiguous SEARCH reports count and uniqueness guidance"] = function()
+    local text = table.concat({
+      "```lua:a.lua",
+      "<<<<<<< SEARCH", "old", "=======", "new", ">>>>>>> REPLACE", "```",
+    }, "\n")
+    local p = diff.validate_edit(text, function() return { "old", "x", "old" } end)
+    eq(#p, 1)
+    assert(p[1]:find("matched 2 places", 1, true))
+    assert(p[1]:find("context", 1, true))
+    assert(p[1]:find("unique", 1, true))
+  end,
+
+  ["validate_edit: empty SEARCH is exempt from the uniqueness check"] = function()
+    local text = table.concat({
+      "```lua:new.lua",
+      "<<<<<<< SEARCH", "=======", "created", ">>>>>>> REPLACE", "```",
+    }, "\n")
+    eq(diff.validate_edit(text, function() return {} end), {})
+  end,
+
+  ["validate_edit: uniqueness is checked against the text after earlier pairs"] = function()
+    local text = table.concat({
+      "```lua:a.lua",
+      "<<<<<<< SEARCH", "a", "=======", "b", ">>>>>>> REPLACE",
+      "<<<<<<< SEARCH", "b", "=======", "c", ">>>>>>> REPLACE",
+      "```",
+    }, "\n")
+    local p = diff.validate_edit(text, function() return { "a", "b" } end)
+    eq(#p, 1)
+    assert(p[1]:find("#2", 1, true))
+    assert(p[1]:find("matched 2 places", 1, true))
+  end,
+
+  ["validate_edit_for_state: ambiguous SEARCH in a file is reported"] = function()
+    local path = vim.fn.tempname()
+    vim.fn.writefile({ "dup", "x", "dup" }, path)
+    local text = table.concat({
+      "```lua:" .. path,
+      "<<<<<<< SEARCH", "dup", "=======", "new", ">>>>>>> REPLACE", "```",
+    }, "\n")
+    local p = diff.validate_edit_for_state(text, nil)
+    eq(#p, 1)
+    assert(p[1]:find("matched 2 places", 1, true))
+    os.remove(path)
+  end,
+
+  ["validate_edit + format_edit_check: ambiguous SEARCH reaches the edit_check string"] = function()
+    local workflow = require("ai-chat.workflow")
+    local text = table.concat({
+      "```lua:a.lua",
+      "<<<<<<< SEARCH", "old", "=======", "new", ">>>>>>> REPLACE", "```",
+    }, "\n")
+    local problems = diff.validate_edit(text, function() return { "old", "x", "old" } end)
+    local edit_check = workflow.format_edit_check(problems)
+    assert(edit_check:find("matched 2 places", 1, true))
+  end,
+
+  ["show_diff_for_block: ambiguous SEARCH notifies and opens no tab"] = function()
+    local path = vim.fn.tempname()
+    vim.fn.writefile({ "dup", "x", "dup" }, path)
+    local notices = {}
+    local orig_notify = vim.notify
+    vim.notify = function(msg, level) table.insert(notices, { msg, level }) end
+    local before_tabs = vim.fn.tabpagenr("$")
+    local ok, err = pcall(function()
+      diff.show_diff_for_block({
+        path = path,
+        lang = "lua",
+        body_lines = { "<<<<<<< SEARCH", "dup", "=======", "new", ">>>>>>> REPLACE" },
+      }, nil, nil)
+    end)
+    vim.notify = orig_notify
+    if not ok then os.remove(path); error(err) end
+    eq(vim.fn.tabpagenr("$"), before_tabs)
+    eq(#notices, 1)
+    assert(notices[1][1]:find("ai-chat diff: ", 1, true))
+    assert(notices[1][1]:find("matched 2 places", 1, true))
+    eq(notices[1][2], vim.log.levels.ERROR)
+    os.remove(path)
+  end,
+
+  ["review_block_pairs: ambiguous pair is rejected and the next pair is reviewed"] = function()
+    local path = vim.fn.tempname()
+    vim.fn.writefile({ "dup", "x", "dup" }, path)
+    local applied, notices, confirmed = {}, {}, {}
+    diff.review_block_pairs(
+      { path = path, body_lines = {
+        "<<<<<<< SEARCH", "dup", "=======", "NEW", ">>>>>>> REPLACE",
+        "<<<<<<< SEARCH", "x", "=======", "y", ">>>>>>> REPLACE",
+      } },
+      nil,
+      {
+        notify = function(msg, level) table.insert(notices, { msg, level }) end,
+        confirm = function(_, _, index, cb)
+          table.insert(confirmed, index)
+          cb("adopt")
+        end,
+        apply = function(_, lines) table.insert(applied, lines) end,
+      }
+    )
+    for _ = 1, 15 do vim.wait(10) end
+    eq(confirmed, { 2 })
+    eq(#applied, 1)
+    eq(applied[1], { "dup", "y", "dup" })
+    assert(notices[1][1]:find("matched 2 places", 1, true))
+    eq(notices[1][2], vim.log.levels.ERROR)
+    eq(notices[#notices][1], "ai-chat: applied 1/2 pairs (1 rejected)")
+    os.remove(path)
+  end,
+
+  ["review_block_pairs: empty SEARCH creates the content without an ambiguity problem"] = function()
+    local path = vim.fn.tempname()
+    local applied, notices = {}, {}
+    diff.review_block_pairs(
+      { path = path, body_lines = { "<<<<<<< SEARCH", "=======", "created", ">>>>>>> REPLACE" } },
+      nil,
+      {
+        notify = function(msg, level) table.insert(notices, { msg, level }) end,
+        confirm = function(_, _, _, cb) cb("adopt") end,
+        apply = function(_, lines) table.insert(applied, lines) end,
+      }
+    )
+    for _ = 1, 15 do vim.wait(10) end
+    eq(applied, { { "created" } })
+    eq(notices[#notices][1], "ai-chat: applied 1/1 pairs (0 rejected)")
+    os.remove(path)
+  end,
 }
