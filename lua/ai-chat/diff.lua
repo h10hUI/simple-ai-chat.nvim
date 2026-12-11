@@ -80,11 +80,42 @@ function M.find_prev_block(buf, cursor_row)
   return prev
 end
 
+local function normalize_path(path)
+  return vim.fn.resolve(vim.fn.fnamemodify(path, ":p"))
+end
+
+-- パスに対応するロード済みバッファを返す。未ロードのバッファはディスク扱いに残す。
+local function find_loaded_buffer(path)
+  for _, b in ipairs(vim.api.nvim_list_bufs()) do
+    if
+      vim.api.nvim_buf_is_valid(b)
+      and vim.api.nvim_buf_is_loaded(b)
+      and vim.bo[b].buftype == ""
+      and vim.bo[b].modifiable
+    then
+      local name = vim.api.nvim_buf_get_name(b)
+      if name ~= "" and normalize_path(name) == path then
+        return b
+      end
+    end
+  end
+  return nil
+end
+
 local function resolve_target(block, state)
   if block.path and block.path ~= "" then
+    local path = normalize_path(vim.fn.expand(block.path))
+    local buf = find_loaded_buffer(path)
+    if buf then
+      return {
+        kind = "buf",
+        buf = buf,
+        path = path,
+      }
+    end
     return {
       kind = "path",
-      path = vim.fn.fnamemodify(vim.fn.expand(block.path), ":p"),
+      path = path,
     }
   end
   if state and state.origin_win and vim.api.nvim_win_is_valid(state.origin_win) then
@@ -174,12 +205,8 @@ local function apply(target, new_lines)
       vim.fn.mkdir(dir, "p")
     end
     vim.fn.writefile(new_lines, target.path)
-    for _, b in ipairs(vim.api.nvim_list_bufs()) do
-      if vim.api.nvim_buf_is_valid(b) and vim.api.nvim_buf_get_name(b) == target.path then
-        vim.api.nvim_buf_set_lines(b, 0, -1, false, new_lines)
-        vim.bo[b].modified = false
-      end
-    end
+    -- ロード済みバッファは resolve_target が kind="buf" にするので、ここに来るのは未ロードのみ。
+    -- 未ロードのバッファは次回ロード時にディスクから読み直されるので触らない。
     vim.notify("Applied: " .. target.path, vim.log.levels.INFO, { title = "ai-chat" })
   else
     vim.api.nvim_buf_set_lines(target.buf, 0, -1, false, new_lines)

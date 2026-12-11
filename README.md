@@ -51,7 +51,7 @@ dependencies automatically.
 ```lua
 require("ai-chat").setup({
   model = "claude-sonnet-4-6", -- default model (change per session with /model)
-  max_tokens = 8096,           -- max output tokens per request
+  max_tokens = 8192,           -- max output tokens per request
   window = {
     width = 0.4,               -- fraction of the editor width
     input_height = 5,          -- input pane height (lines)
@@ -65,6 +65,23 @@ require("ai-chat").setup({
   workflows = {},
   deno_script = nil,           -- nil: use the plugin's deno/main.ts
 })
+```
+
+To keep your own mappings for `<leader>ac` / `<leader>aq`, disable the
+defaults before the plugin loads:
+
+```lua
+vim.g.ai_chat_default_keymaps = 0
+```
+
+`0` (or `false`) disables the defaults; leaving it unset or setting any other
+value keeps them. User commands (`:AiChatOpen` etc.) are always created, so you
+can map them to any keys you like:
+
+```lua
+vim.g.ai_chat_default_keymaps = 0
+vim.keymap.set("n", "<leader>cc", "<Cmd>AiChatToggle<CR>", { desc = "ai-chat: toggle" })
+vim.keymap.set("n", "<leader>cq", "<Cmd>AiChatClose<CR>", { desc = "ai-chat: close" })
 ```
 
 ## Quick start
@@ -87,6 +104,9 @@ require("ai-chat").setup({
 | `<leader>aq` | Close chat |
 
 User commands: `:AiChatOpen`, `:AiChatClose`, `:AiChatToggle`.
+
+The global keymaps are not created when `vim.g.ai_chat_default_keymaps = 0` is
+set before the plugin loads. User commands are always available.
 
 **Output pane**
 
@@ -342,6 +362,10 @@ const x = 2;
 ````
 
 - A block may hold several pairs. A block without markers replaces the whole file.
+- A path that names a loaded buffer is applied to that buffer: SEARCH matching,
+  the left side of the diff, edit checks and the apply all use the buffer
+  contents (including unsaved edits). The buffer stays modified and the file on
+  disk is not written. Paths without a loaded buffer are read and written on disk.
 - A target path that does not exist is created (with parent directories) on apply.
 
 | Key | Behavior |
