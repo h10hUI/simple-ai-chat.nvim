@@ -81,8 +81,10 @@ local function build_system(user_system, persona, notice, summary, skill_index)
 end
 
 local state = {}
+local session_generation = 0
 
 local function reset_state()
+  session_generation = session_generation + 1
   state = {}
 end
 
@@ -157,9 +159,49 @@ local function spinner_start(label)
   end))
 end
 
-local function is_open()
+local function is_visible()
   return state.output_win and vim.api.nvim_win_is_valid(state.output_win)
     and state.input_win and vim.api.nvim_win_is_valid(state.input_win)
+end
+
+local function has_session()
+  return state.output_buf and vim.api.nvim_buf_is_valid(state.output_buf)
+    and state.input_buf and vim.api.nvim_buf_is_valid(state.input_buf)
+end
+
+local function notify_hidden_completion(message)
+  if is_visible() then return end
+  vim.notify(message, vim.log.levels.INFO, { title = "ai-chat" })
+end
+
+local function close_windows()
+  if state.input_win and vim.api.nvim_win_is_valid(state.input_win) then
+    pcall(vim.api.nvim_win_close, state.input_win, true)
+  end
+  if state.output_win and vim.api.nvim_win_is_valid(state.output_win) then
+    pcall(vim.api.nvim_win_close, state.output_win, true)
+  end
+  state.input_win = nil
+  state.output_win = nil
+end
+
+local function destroy_session()
+  spinner_stop()
+  if state.job_id then
+    job.stop(state.job_id)
+    state.job_id = nil
+  end
+  close_windows()
+  if state.input_buf and vim.api.nvim_buf_is_valid(state.input_buf) then
+    pcall(vim.api.nvim_buf_delete, state.input_buf, { force = true })
+  end
+  if state.output_buf and vim.api.nvim_buf_is_valid(state.output_buf) then
+    pcall(vim.api.nvim_buf_delete, state.output_buf, { force = true })
+  end
+  if state.hud_augroup then
+    pcall(vim.api.nvim_del_augroup_by_id, state.hud_augroup)
+  end
+  reset_state()
 end
 
 local function focus_input()
@@ -254,7 +296,7 @@ local function build_cmd_ctx(opts)
     append_output_lines = output_append,
     update_winbar = update_winbar,
     update_output_winbar = update_output_winbar,
-    close = function() M.close() end,
+    destroy = function() destroy_session() end,
     run_workflow = function(full_rest) M.run_workflow(opts, full_rest) end,
     current_model = function() return current_model(opts) end,
     retry = function(full_rest) M.retry(opts, full_rest) end,
@@ -330,12 +372,42 @@ local function setup_input_keymaps(buf)
   bufmap(buf, "n", "<Down>", function() M.history_next() end, "ai-chat: history next")
 end
 
-function M.open(opts, has_sel)
-  if is_open() then
-    focus_input()
-    return
-  end
+local function create_output_window(opts)
+  vim.cmd("topleft vsplit")
+  state.output_win = vim.api.nvim_get_current_win()
+  vim.cmd("vertical resize " .. math.floor(vim.o.columns * opts.window.width))
+  vim.wo[state.output_win].number = false
+  vim.wo[state.output_win].relativenumber = false
+end
 
+local function create_input_window(opts)
+  vim.cmd("rightbelow split")
+  state.input_win = vim.api.nvim_get_current_win()
+  vim.api.nvim_win_set_height(state.input_win, opts.window.input_height)
+  vim.wo[state.input_win].number = false
+  vim.wo[state.input_win].relativenumber = false
+  vim.wo[state.input_win].signcolumn = "no"
+end
+
+local function restore_session(opts)
+  close_windows()
+  -- 元のウィンドウが閉じられた・別タブにある場合は、今フォーカスしている編集ウィンドウを対象にする。
+  if not (state.origin_win and vim.api.nvim_win_is_valid(state.origin_win)
+      and vim.api.nvim_win_get_tabpage(state.origin_win) == vim.api.nvim_get_current_tabpage()) then
+    state.origin_win = vim.api.nvim_get_current_win()
+  end
+  create_output_window(opts)
+  create_input_window(opts)
+  vim.api.nvim_win_set_buf(state.output_win, state.output_buf)
+  vim.api.nvim_win_set_buf(state.input_win, state.input_buf)
+
+  update_winbar()
+  update_output_winbar()
+  scroll_to_bottom(state.output_win, state.output_buf)
+  focus_input()
+end
+
+local function create_fresh_session(opts, has_sel)
   state.origin_win = vim.api.nvim_get_current_win()
   state.messages = {}
   state.prompt_history = {}
@@ -348,18 +420,13 @@ function M.open(opts, has_sel)
   state.resume = nil
   state.resume_pending = nil
 
-  -- プロジェクト既定スティッキーを初期値にする。読み込みは open 時だけ。
+  -- プロジェクト既定スティッキーを初期値にする。読み込みは新規セッション作成時だけ。
   -- trust 確認のプロンプトが出うるので、ウィンドウ構築の前に読む。
   -- 存在しない・trust 拒否・サブセット外でもチャットは通常どおり開き、警告だけ出す。
   local loaded = stickies.load(vim.fn.getcwd())
   state.stickies = loaded.tokens
 
-  vim.cmd("topleft vsplit")
-  state.output_win = vim.api.nvim_get_current_win()
-  vim.cmd("vertical resize " .. math.floor(vim.o.columns * opts.window.width))
-  vim.wo[state.output_win].number = false
-  vim.wo[state.output_win].relativenumber = false
-
+  create_output_window(opts)
   state.output_buf = vim.api.nvim_create_buf(false, true)
   vim.bo[state.output_buf].buftype = "nofile"
   vim.bo[state.output_buf].bufhidden = "hide"
@@ -379,13 +446,7 @@ function M.open(opts, has_sel)
     callback = function() update_output_winbar() end,
   })
 
-  vim.cmd("rightbelow split")
-  state.input_win = vim.api.nvim_get_current_win()
-  vim.api.nvim_win_set_height(state.input_win, opts.window.input_height)
-  vim.wo[state.input_win].number = false
-  vim.wo[state.input_win].relativenumber = false
-  vim.wo[state.input_win].signcolumn = "no"
-
+  create_input_window(opts)
   state.input_buf = vim.api.nvim_create_buf(false, true)
   vim.bo[state.input_buf].buftype = "nofile"
   vim.bo[state.input_buf].bufhidden = "hide"
@@ -421,32 +482,28 @@ function M.open(opts, has_sel)
   focus_input()
 end
 
+function M.open(opts, has_sel)
+  if is_visible() then
+    focus_input()
+    return
+  end
+  if has_session() then
+    restore_session(opts)
+    return
+  end
+  destroy_session()
+  create_fresh_session(opts, has_sel)
+end
+
 function M.close()
-  spinner_stop()
-  if state.job_id then
-    job.stop(state.job_id)
-    state.job_id = nil
-  end
-  if state.input_win and vim.api.nvim_win_is_valid(state.input_win) then
-    pcall(vim.api.nvim_win_close, state.input_win, true)
-  end
-  if state.output_win and vim.api.nvim_win_is_valid(state.output_win) then
-    pcall(vim.api.nvim_win_close, state.output_win, true)
-  end
-  if state.input_buf and vim.api.nvim_buf_is_valid(state.input_buf) then
-    pcall(vim.api.nvim_buf_delete, state.input_buf, { force = true })
-  end
-  if state.output_buf and vim.api.nvim_buf_is_valid(state.output_buf) then
-    pcall(vim.api.nvim_buf_delete, state.output_buf, { force = true })
-  end
-  if state.hud_augroup then
-    pcall(vim.api.nvim_del_augroup_by_id, state.hud_augroup)
-  end
-  reset_state()
+  -- 片方のウィンドウだけ残っている場合も閉じる。
+  local function valid(win) return win and vim.api.nvim_win_is_valid(win) end
+  if not (valid(state.output_win) or valid(state.input_win)) then return end
+  close_windows()
 end
 
 function M.toggle_focus(opts)
-  if not is_open() then
+  if not is_visible() then
     M.open(opts)
     return
   end
@@ -461,7 +518,7 @@ function M.toggle_focus(opts)
 end
 
 function M.open_with_sel(opts, sel)
-  local just_opened = not is_open()
+  local just_opened = not is_visible()
   if just_opened then
     M.open(opts, true)
   end
@@ -533,12 +590,14 @@ end
 --      on_complete(text)  Deno プロセスの正常終了後（usage 表示まで済んだ後）
 --      on_error(msg)
 local function run_request(opts, req, cb)
+  local gen = session_generation
   local prefix = req.label_prefix or ""
   spinner_start(prefix .. "応答待ち...")
   state.assistant_acc = ""
 
   local function on_text(text)
     vim.schedule(function()
+      if gen ~= session_generation then return end
       if not state.output_buf then return end
       state.spinner_label = prefix .. "生成中..."
       state.assistant_acc = (state.assistant_acc or "") .. text
@@ -573,6 +632,7 @@ local function run_request(opts, req, cb)
 
   local function on_done()
     vim.schedule(function()
+      if gen ~= session_generation then return end
       spinner_stop()
       final_text = state.assistant_acc or ""
       if cb.on_done then cb.on_done(final_text) end
@@ -592,6 +652,7 @@ local function run_request(opts, req, cb)
 
   local function on_error(msg)
     vim.schedule(function()
+      if gen ~= session_generation then return end
       spinner_stop()
       -- ユーザーによる workflow 中断は、エラー表示なしで呼び出し側に伝える
       local cancelled = state.workflow and state.workflow.cancelled
@@ -610,6 +671,7 @@ local function run_request(opts, req, cb)
 
   local function on_usage(json)
     vim.schedule(function()
+      if gen ~= session_generation then return end
       if done_completed then
         emit_usage(json)
       else
@@ -620,6 +682,7 @@ local function run_request(opts, req, cb)
 
   local function on_exit(code)
     vim.schedule(function()
+      if gen ~= session_generation then return end
       if code == 0 and done_completed and cb.on_complete then
         cb.on_complete(final_text)
       end
@@ -647,6 +710,7 @@ end
 -- /send と /retry が同じ送信経路（system の要約付与を含む）を使うために共通化する。
 -- hook_ctx は通常チャット送信だけが渡す。nil（/retry）では Stop フックを実行しない。
 local function request_chat(opts, model, hook_ctx, on_fail)
+  local gen = session_generation
   local ok, index = pcall(skills.prompt_index, vim.fn.getcwd())
   if not ok then index = nil end
   run_request(opts, {
@@ -661,39 +725,47 @@ local function request_chat(opts, model, hook_ctx, on_fail)
     end,
     on_error = on_fail,
     on_complete = function()
-      if not hook_ctx then return end
-      local events = hook_ctx.settings and hook_ctx.settings.events
-      if not events then return end
-      local result = hooks.run_stop(
-        events.Stop or {},
-        state.messages,
-        hook_ctx.stop_hook_active,
-        hook_ctx.cwd,
-        hook_ctx.deps
-      )
-      if result.status == "failure" then
-        output_append({ "", "[ERROR] hook Stop: " .. result.reason, "" })
-      elseif result.decision == "block" and hook_ctx.resend_count == 0 then
-        hook_ctx.resend_count = 1
-        hook_ctx.stop_hook_active = true
-        local marker_lines = vim.split(
-          "[HOOK] Stop: " .. result.reason .. ", retrying",
-          "\n",
-          { plain = true }
-        )
-        table.insert(marker_lines, "")
-        output_append(marker_lines)
-        local reason_msg = { role = "user", content = result.reason }
-        table.insert(state.messages, reason_msg)
-        request_chat(opts, model, hook_ctx, function()
-          -- 再送が失敗したら、user が連続しないよう追加した reason を取り除く
-          for i = #state.messages, 1, -1 do
-            if state.messages[i] == reason_msg then
-              table.remove(state.messages, i)
-              break
-            end
+      if gen ~= session_generation then return end
+      local resend_started = false
+      if hook_ctx then
+        local events = hook_ctx.settings and hook_ctx.settings.events
+        if events then
+          local result = hooks.run_stop(
+            events.Stop or {},
+            state.messages,
+            hook_ctx.stop_hook_active,
+            hook_ctx.cwd,
+            hook_ctx.deps
+          )
+          if result.status == "failure" then
+            output_append({ "", "[ERROR] hook Stop: " .. result.reason, "" })
+          elseif result.decision == "block" and hook_ctx.resend_count == 0 then
+            resend_started = true
+            hook_ctx.resend_count = 1
+            hook_ctx.stop_hook_active = true
+            local marker_lines = vim.split(
+              "[HOOK] Stop: " .. result.reason .. ", retrying",
+              "\n",
+              { plain = true }
+            )
+            table.insert(marker_lines, "")
+            output_append(marker_lines)
+            local reason_msg = { role = "user", content = result.reason }
+            table.insert(state.messages, reason_msg)
+            request_chat(opts, model, hook_ctx, function()
+              -- 再送が失敗したら、user が連続しないよう追加した reason を取り除く
+              for i = #state.messages, 1, -1 do
+                if state.messages[i] == reason_msg then
+                  table.remove(state.messages, i)
+                  break
+                end
+              end
+            end)
           end
-        end)
+        end
+      end
+      if not resend_started then
+        notify_hidden_completion("Response complete (chat hidden)")
       end
     end,
   })
@@ -701,13 +773,33 @@ end
 
 -- workflow 終了時の後処理。HUD を確定し、復帰状態を更新し、必要なら自動 diff を開く。
 local function apply_workflow_finish(info)
+  local gen = session_generation
   state.hud = info.hud
   update_output_winbar()
   -- resume が無い終了（COMPLETE や不正な再開位置の ABORT など）で古い再開状態を残さない
   state.resume = info.result ~= "COMPLETE" and info.resume or nil
 
   local candidates = info.candidates or { count = 0, blocks = {} }
-  if candidates.count < 1 then return end
+  local visible = is_visible()
+  local function notify_candidates()
+    vim.notify(
+      ("Workflow %s: %d candidate block(s). Use gA in the output pane."):format(info.result, candidates.count),
+      vim.log.levels.INFO,
+      { title = "ai-chat" }
+    )
+  end
+
+  if candidates.count < 1 then
+    if not visible then
+      notify_hidden_completion(("Workflow %s finished (chat hidden)"):format(info.result))
+    end
+    return
+  end
+
+  if not visible then
+    notify_candidates()
+    return
+  end
 
   local cur = vim.api.nvim_get_current_win()
   local on_chat = cur == state.input_win
@@ -716,26 +808,24 @@ local function apply_workflow_finish(info)
   if on_chat then
     -- on_end が state.workflow を解除した後に開く（実行中扱いのまま diff UI を出さない）
     vim.schedule(function()
-      if not is_open() then return end
+      if gen ~= session_generation then return end
+      if not is_visible() then return end
       open_diff_queue(candidates.blocks)
     end)
   else
-    vim.notify(
-      ("Workflow %s: %d candidate block(s). Use gA in the output pane."):format(info.result, candidates.count),
-      vim.log.levels.INFO,
-      { title = "ai-chat" }
-    )
+    notify_candidates()
   end
 end
 
 -- workflow 実行用の env。新規実行と復帰の両方が同じ経路を使う。
 local function make_workflow_env(opts, run, session_model)
+  local gen = session_generation
   return {
     model_for = function(step)
       return step.model or session_model
     end,
     request = function(step, user_text, cb)
-      if state.workflow ~= run then return end
+      if gen ~= session_generation or state.workflow ~= run then return end
       run_request(opts, {
         model = step.model or session_model,
         system = build_system(state.system, step.persona, workflow.NOTICE),
@@ -743,24 +833,36 @@ local function make_workflow_env(opts, run, session_model)
         label_prefix = step.name .. ": ",
       }, cb)
     end,
-    print = output_append,
+    print = function(lines)
+      if gen ~= session_generation then return end
+      output_append(lines)
+    end,
     mark_edit_start = function()
+      if gen ~= session_generation then return end
       if state.output_buf and vim.api.nvim_buf_is_valid(state.output_buf) then
         state.workflow_edit_start = vim.api.nvim_buf_line_count(state.output_buf)
       end
     end,
     check_edit = function(text)
+      if gen ~= session_generation then return {} end
       return diff.validate_edit_for_state(text, state)
     end,
     is_cancelled = function()
       return run.cancelled
     end,
     hud = function(snapshot)
+      if gen ~= session_generation then return end
       state.hud = snapshot
       update_output_winbar()
     end,
-    finish = function(info) apply_workflow_finish(info) end,
-    candidates = collect_candidates,
+    finish = function(info)
+      if gen ~= session_generation then return end
+      apply_workflow_finish(info)
+    end,
+    candidates = function()
+      if gen ~= session_generation then return { count = 0, files = {}, blocks = {} } end
+      return collect_candidates()
+    end,
     now = os.time,
     on_end = function()
       if state.workflow == run then state.workflow = nil end
@@ -770,7 +872,7 @@ end
 
 function M.send(opts)
   if state.job_id or state.workflow then return end
-  if not is_open() then return end
+  if not is_visible() then return end
 
   local lines = vim.api.nvim_buf_get_lines(state.input_buf, 0, -1, false)
   local prompt = table.concat(lines, "\n"):gsub("^%s+", ""):gsub("%s+$", "")
@@ -842,7 +944,7 @@ end
 -- full_rest が空なら保存済みの user content を再送し、非空ならその内容で user を置き換える。
 function M.retry(opts, full_rest)
   if state.job_id or state.workflow then return end
-  if not is_open() then return end
+  if not has_session() then return end
 
   -- 対象 user の検証は状態を変更する前に行う。
   local target_idx
@@ -899,7 +1001,7 @@ end
 -- 会話履歴を要約し、以降の通常チャットの system に引き継ぐ。
 function M.compact(opts, full_rest)
   if state.job_id or state.workflow then return end
-  if not is_open() then return end
+  if not has_session() then return end
 
   if ((full_rest or ""):gsub("^%s+", ""):gsub("%s+$", "")) ~= "" then
     output_append({ "", "[ERROR] /compact takes no arguments", "" })
@@ -986,7 +1088,7 @@ end
 
 -- R: ABORT した workflow を保持状態から再開する。@ の再展開や def の再読込・再検証はしない。
 function M.resume_workflow(opts)
-  if state.job_id or state.workflow or state.resume_pending or not is_open() then return end
+  if state.job_id or state.workflow or state.resume_pending or not has_session() then return end
   local resume = state.resume
   if not resume then
     vim.notify("No aborted workflow to resume", vim.log.levels.INFO, { title = "ai-chat" })
@@ -1017,10 +1119,12 @@ function M.resume_workflow(opts)
   end
 
   state.resume_pending = true
+  local gen = session_generation
   vim.ui.input({
     prompt = ("New max steps for workflow '%s' (current %d): "):format(resume.name, resume.max_steps),
     default = tostring(resume.max_steps + 10),
   }, function(input)
+    if gen ~= session_generation then return end
     state.resume_pending = nil
     if state.resume ~= resume or state.job_id or state.workflow then return end
     local trimmed = vim.trim(input or "")

@@ -100,8 +100,25 @@ local function deliver(text)
   return rec
 end
 
+-- テスト間の独立性のため、表示中・非表示中の別なくセッションの実体を破棄する。
+-- ウィンドウを閉じてバッファを削除すると、次の chat.open は新規セッションを作る。
+local function discard_session()
+  for _, win in ipairs(vim.api.nvim_list_wins()) do
+    if vim.api.nvim_win_is_valid(win) then
+      local ft = vim.bo[vim.api.nvim_win_get_buf(win)].filetype
+      if ft == "ai-chat" or ft == "ai-chat-input" then
+        pcall(vim.api.nvim_win_close, win, true)
+      end
+    end
+  end
+  for _, ft in ipairs({ "ai-chat-input", "ai-chat" }) do
+    local b = find_buf(ft)
+    if b then pcall(vim.api.nvim_buf_delete, b, { force = true }) end
+  end
+end
+
 local function open()
-  chat.close()
+  discard_session()
   reset()
   chat.open(OPTS)
 end
@@ -251,6 +268,63 @@ local function with_hooks(content, run_fn, fn)
       run = run_fn or function() return { ok = true, stdout = "{}" } end,
     }
   end, fn)
+end
+
+-- 通知を記録し、テスト本体の失敗時も vim.notify を必ず戻す。
+local function with_notify(fn)
+  local messages = {}
+  local orig = vim.notify
+  vim.notify = function(msg, level, opts)
+    table.insert(messages, {
+      msg = tostring(msg),
+      level = level,
+      title = opts and opts.title,
+    })
+  end
+  local ok, err = pcall(fn, messages)
+  vim.notify = orig
+  if not ok then error(err) end
+  return messages
+end
+
+local function info_notifications(messages)
+  local out = {}
+  for _, m in ipairs(messages) do
+    if m.level == vim.log.levels.INFO and m.title == "ai-chat" then
+      table.insert(out, m)
+    end
+  end
+  return out
+end
+
+local function error_notifications(messages)
+  local out = {}
+  for _, m in ipairs(messages) do
+    if m.level == vim.log.levels.ERROR and m.title == "ai-chat" then
+      table.insert(out, m)
+    end
+  end
+  return out
+end
+
+-- 既定スティッキーの読み込み回数（存在確認と trust 読み込み）を数える。
+local function with_stickies_counts(content, fn)
+  local counts = { readable = 0, read = 0 }
+  with_stub(stickies, "default_deps", function()
+    return {
+      filereadable = function()
+        counts.readable = counts.readable + 1
+        return 1
+      end,
+      secure_read = function()
+        counts.read = counts.read + 1
+        return content
+      end,
+    }
+  end, function()
+    fn(counts)
+  end)
+  return counts
 end
 
 return {
@@ -1154,10 +1228,11 @@ return {
     eq(msgs[1], "No aborted workflow to resume")
   end,
 
-  ["resume: closing the chat discards the resume state"] = function()
+  ["resume: /quit discards the resume state"] = function()
     open()
     chat.run_workflow(workflow_opts({ r = W_RULES }), "r go")
     deliver("bad")
+    send("/quit")
     open()
     local msgs = {}
     with_stub(vim, "notify", function(msg) table.insert(msgs, tostring(msg)) end, function()
@@ -1256,7 +1331,7 @@ return {
 
   ["@sel default sticky does not warn when opened with a selection"] = function()
     with_stickies("stickies:\n  - \"@sel\"\n", true, function()
-      chat.close()
+      discard_session()
       reset()
       chat.open_with_sel(OPTS, { path = "a.lua", ft = "lua", body = "x" })
       eq(out_text():find(stickies.SEL_WARNING, 1, true), nil)
@@ -1824,5 +1899,736 @@ return {
       eq(loads, 0)
       eq(runs, 0)
     end)
+  end,
+
+  ["hide: keeps buffers and state; restore reattaches the same session"] = function()
+    open()
+    chat.pin("@buf")
+    send("hello")
+    deliver("hi there")
+    send("/system CUSTOM SYSTEM")
+    send("/model override-model")
+    send("second")
+    deliver("two")
+    send("/compact")
+    deliver("SUMMARY-ONE")
+    send("after")
+    deliver("ok-after")
+
+    local wopts = workflow_opts({ r = W_RULES })
+    chat.run_workflow(wopts, "r go")
+    deliver("bad")
+
+    local in_buf, out_buf = input_buf(), find_buf("ai-chat")
+    eq(winbar(find_win("ai-chat-input")), "📌 @buf")
+    assert(winbar(find_win("ai-chat")):find("✗ ABORT", 1, true), winbar(find_win("ai-chat")))
+    vim.api.nvim_buf_set_lines(in_buf, 0, -1, false, { "draft text" })
+
+    chat.close()
+    eq(find_win("ai-chat"), nil)
+    eq(find_win("ai-chat-input"), nil)
+    assert(vim.api.nvim_buf_is_valid(in_buf), "input buffer must survive hide")
+    assert(vim.api.nvim_buf_is_valid(out_buf), "output buffer must survive hide")
+
+    chat.open(OPTS)
+    local input_win = find_win("ai-chat-input")
+    local output_win = find_win("ai-chat")
+    assert(input_win and output_win, "chat windows must be restored")
+    eq(vim.api.nvim_win_get_buf(input_win), in_buf)
+    eq(vim.api.nvim_win_get_buf(output_win), out_buf)
+    eq(vim.api.nvim_get_current_win(), input_win)
+    eq(input_text(), "draft text")
+    eq(winbar(input_win), "📌 @buf")
+    assert(winbar(output_win):find("✗ ABORT", 1, true), winbar(output_win))
+
+    chat.history_prev()
+    eq(input_text(), "after")
+
+    local before_calls = #calls
+    vim.api.nvim_buf_set_lines(in_buf, 0, -1, false, { "next" })
+    chat.send(OPTS)
+    eq(#calls, before_calls + 1)
+    local payload = last_payload()
+    eq(payload.model, "override-model")
+    assert(payload.system:find("CUSTOM SYSTEM", 1, true), payload.system)
+    assert(payload.system:find("SUMMARY-ONE", 1, true), payload.system)
+    eq(payload.messages[1].role, "user")
+    assert(payload.messages[1].content:find("after", 1, true), payload.messages[1].content)
+    eq(payload.messages[2].role, "assistant")
+    eq(payload.messages[2].content, "ok-after")
+    eq(payload.messages[#payload.messages].role, "user")
+    assert(payload.messages[#payload.messages].content:find("next", 1, true))
+    deliver("done")
+
+    local before_resume = #calls
+    chat.resume_workflow(wopts)
+    eq(#calls, before_resume + 1)
+    deliver("ok\n[APPROVE]")
+  end,
+
+  ["hide: restore creates windows in the current tab with fresh layout and input focus"] = function()
+    open()
+    local in_buf, out_buf = input_buf(), find_buf("ai-chat")
+    local old_in, old_out = find_win("ai-chat-input"), find_win("ai-chat")
+    chat.close()
+
+    local prev_tab = vim.api.nvim_get_current_tabpage()
+    vim.cmd("tabnew")
+    local new_tab = vim.api.nvim_get_current_tabpage()
+    local ok, err = pcall(function()
+      chat.open(OPTS)
+      local out_win = find_win("ai-chat")
+      local in_win = find_win("ai-chat-input")
+      assert(out_win and in_win, "restored windows missing")
+      assert(out_win ~= old_out and in_win ~= old_in, "windows must be recreated")
+      eq(vim.api.nvim_win_get_buf(out_win), out_buf)
+      eq(vim.api.nvim_win_get_buf(in_win), in_buf)
+      assert(vim.tbl_contains(vim.api.nvim_tabpage_list_wins(new_tab), out_win))
+      assert(vim.tbl_contains(vim.api.nvim_tabpage_list_wins(new_tab), in_win))
+      eq(vim.api.nvim_win_get_width(out_win), math.floor(vim.o.columns * OPTS.window.width))
+      eq(vim.api.nvim_win_get_height(in_win), OPTS.window.input_height)
+      eq(vim.api.nvim_get_current_win(), in_win)
+    end)
+    discard_session()
+    if vim.api.nvim_get_current_tabpage() ~= prev_tab then
+      pcall(vim.cmd, "tabclose")
+    end
+    vim.api.nvim_set_current_tabpage(prev_tab)
+    if not ok then error(err) end
+  end,
+
+  ["hide: restore scrolls the output pane to the latest line"] = function()
+    open()
+    send("hello")
+    deliver(string.rep("line\n", 200))
+    chat.close()
+    chat.open(OPTS)
+    local out_win = find_win("ai-chat")
+    eq(vim.api.nvim_win_get_cursor(out_win)[1], vim.api.nvim_buf_line_count(find_buf("ai-chat")))
+    discard_session()
+  end,
+
+  ["hide: restore falls back to the current window when origin_win is gone"] = function()
+    open()
+    chat.close()
+    vim.cmd("new")
+    local edit_win = vim.api.nvim_get_current_win()
+    local edit_buf = vim.api.nvim_get_current_buf()
+    vim.api.nvim_buf_set_lines(edit_buf, 0, -1, false, { "edit target" })
+    -- 元の origin_win を無効にするため、開いた時のウィンドウを閉じる。
+    local wins = vim.tbl_filter(function(w) return w ~= edit_win end, vim.api.nvim_tabpage_list_wins(0))
+    for _, w in ipairs(wins) do pcall(vim.api.nvim_win_close, w, true) end
+    local ok, err = pcall(function()
+      chat.open(OPTS)
+      send("@buf look")
+      local content = last_payload().messages[1].content
+      assert(content:find("edit target", 1, true), content)
+      deliver("ok")
+    end)
+    discard_session()
+    if not ok then error(err) end
+  end,
+
+  ["close: closes the remaining pane when only one chat window is left"] = function()
+    open()
+    local in_win = find_win("ai-chat-input")
+    vim.api.nvim_win_close(in_win, true)
+    assert(find_win("ai-chat"), "output pane should remain")
+    chat.close()
+    eq(find_win("ai-chat"), nil)
+    chat.open(OPTS)
+    assert(find_win("ai-chat") and find_win("ai-chat-input"), "restore must rebuild both panes")
+    discard_session()
+  end,
+
+  ["resume: stale max steps prompt does not touch a new session"] = function()
+    open()
+    local opts2 = workflow_opts({ m = W_MAX })
+    chat.run_workflow(opts2, "m go")
+    deliver("A-out")
+
+    local late
+    with_stub(vim.ui, "input", function(_, cb) late = cb end, function()
+      chat.resume_workflow(opts2)
+    end)
+    assert(late, "prompt should be open")
+
+    open() -- 旧セッションを破棄して新規セッションを作る
+    local sess_calls = #calls
+    late("5")
+    flush()
+    eq(#calls, sess_calls)
+    discard_session()
+  end,
+
+  ["toggle_focus: restores a hidden session and switches focus"] = function()
+    open()
+    local in_buf, out_buf = input_buf(), find_buf("ai-chat")
+    local out_win = find_win("ai-chat")
+    vim.api.nvim_set_current_win(out_win)
+    chat.toggle_focus(OPTS)
+    eq(vim.api.nvim_get_current_win(), find_win("ai-chat-input"))
+
+    chat.close()
+    eq(find_win("ai-chat"), nil)
+    chat.toggle_focus(OPTS)
+    eq(vim.api.nvim_get_current_win(), find_win("ai-chat-input"))
+    eq(input_buf(), in_buf)
+    eq(find_buf("ai-chat"), out_buf)
+
+    chat.toggle_focus(OPTS)
+    eq(vim.api.nvim_get_current_win(), find_win("ai-chat"))
+  end,
+
+  ["restore: does not reload stickies, trust, or warnings"] = function()
+    with_stickies_counts("stickies:\n  - \"@sel\"\n  - \"@buf\"\n", function(counts)
+      open()
+      assert(out_text():find(stickies.SEL_WARNING, 1, true), out_text())
+      send("/unpin @buf")
+      eq(winbar(find_win("ai-chat-input")), "📌 @sel")
+      local before_text = out_text()
+      local before = { readable = counts.readable, read = counts.read }
+
+      chat.close()
+      chat.open(OPTS)
+      eq(out_text(), before_text)
+      eq(winbar(find_win("ai-chat-input")), "📌 @sel")
+      eq(counts.readable, before.readable)
+      eq(counts.read, before.read)
+    end)
+  end,
+
+  ["restore: untrusted stickies warning is not repeated"] = function()
+    with_stickies_counts(nil, function(counts)
+      open()
+      local warned = out_text()
+      assert(warned:find("not trusted", 1, true), warned)
+      local before = { readable = counts.readable, read = counts.read }
+
+      chat.close()
+      chat.open(OPTS)
+      eq(out_text(), warned)
+      eq(counts.readable, before.readable)
+      eq(counts.read, before.read)
+    end)
+  end,
+
+  ["open_with_sel: restores hidden session and applies @sel once"] = function()
+    open()
+    send("hello")
+    deliver("hi there")
+    vim.api.nvim_buf_set_lines(input_buf(), 0, -1, false, { "draft" })
+    local in_buf, out_buf = input_buf(), find_buf("ai-chat")
+    chat.close()
+
+    chat.open_with_sel(OPTS, { path = "a.lua", ft = "lua", body = "selected-one" })
+    eq(input_buf(), in_buf)
+    eq(find_buf("ai-chat"), out_buf)
+    eq(vim.api.nvim_get_current_win(), find_win("ai-chat-input"))
+    eq(input_text(), "@sel draft")
+    assert(out_text():find("hi there", 1, true), out_text())
+
+    chat.close()
+    chat.open_with_sel(OPTS, { path = "b.lua", ft = "lua", body = "selected-two" })
+    eq(input_text(), "@sel draft")
+
+    chat.send(OPTS)
+    local msgs = last_payload().messages
+    local content = msgs[#msgs].content
+    assert(content:find("selected-two", 1, true), content)
+    assert(not content:find("selected-one", 1, true), content)
+    assert(content:find("draft", 1, true), content)
+    deliver("ok")
+  end,
+
+  ["buffer loss: hidden missing buffer starts a fresh session and ignores old callbacks"] = function()
+    local cases = {
+      { name = "input", fts = { "ai-chat-input" } },
+      { name = "output", fts = { "ai-chat" } },
+      { name = "both", fts = { "ai-chat-input", "ai-chat" } },
+    }
+    with_stickies_counts("stickies:\n  - \"@buf\"\n", function(counts)
+      for _, case in ipairs(cases) do
+        open()
+        send("hello")
+        deliver("hi there")
+        chat.pin("@tree")
+        local old_in, old_out = input_buf(), find_buf("ai-chat")
+        local by_ft = { ["ai-chat-input"] = old_in, ["ai-chat"] = old_out }
+        send("second")
+        local rec = pending
+        assert(rec, case.name .. ": pending request missing")
+        pending = nil
+        chat.close()
+        for _, ft in ipairs(case.fts) do
+          local b = by_ft[ft]
+          if b and vim.api.nvim_buf_is_valid(b) then
+            vim.api.nvim_buf_delete(b, { force = true })
+          end
+        end
+        local loads_before = counts.readable
+        local notified
+        local ok, err = pcall(function()
+          notified = with_notify(function(messages)
+            chat.open(OPTS)
+            local new_in, new_out = input_buf(), find_buf("ai-chat")
+            assert(new_in and new_out, case.name .. ": fresh buffers missing")
+            assert(new_in ~= old_in and new_out ~= old_out, case.name .. ": buffers must be new")
+            assert(not out_text():find("hi there", 1, true), case.name .. ": history leaked")
+            eq(winbar(find_win("ai-chat-input")), "📌 @buf")
+            assert(counts.readable > loads_before, case.name .. ": stickies not reloaded")
+            eq(vim.api.nvim_get_current_win(), find_win("ai-chat-input"))
+            rec.req.on_text("STALE RESPONSE")
+            rec.req.on_done()
+            rec.req.on_exit(0)
+            flush()
+            assert(not out_text():find("STALE RESPONSE", 1, true), case.name .. ": old callback leaked")
+            eq(#info_notifications(messages), 0)
+          end)
+        end)
+        if not ok then error(err) end
+        eq(#notified, 0)
+      end
+    end)
+  end,
+
+  ["quit: /quit deletes windows and buffers, then open starts a new session"] = function()
+    with_stickies_counts("stickies:\n  - \"@buf\"\n", function(counts)
+      open()
+      send("hello")
+      deliver("hi there")
+      chat.pin("@tree")
+      local in_buf, out_buf = input_buf(), find_buf("ai-chat")
+      local loads_before = counts.readable
+
+      send("/quit")
+      eq(find_win("ai-chat-input"), nil)
+      eq(find_win("ai-chat"), nil)
+      eq(vim.api.nvim_buf_is_valid(in_buf), false)
+      eq(vim.api.nvim_buf_is_valid(out_buf), false)
+      local aug_ok, aug = pcall(vim.api.nvim_get_autocmds, { group = "ai-chat-output-winbar" })
+      assert(not aug_ok or #aug == 0, "hud augroup should be removed")
+
+      chat.open(OPTS)
+      assert(counts.readable > loads_before, "stickies must be loaded for a new session")
+      eq(winbar(find_win("ai-chat-input")), "📌 @buf")
+      assert(input_buf() ~= in_buf and find_buf("ai-chat") ~= out_buf)
+      assert(not out_text():find("hi there", 1, true), "history should be empty")
+
+      send("new")
+      local msgs = last_payload().messages
+      eq(#msgs, 1)
+      assert(msgs[1].content:find("new", 1, true))
+      deliver("ok")
+    end)
+  end,
+
+  ["clear: /clear keeps the session, buffers, and stickies"] = function()
+    with_stickies("stickies:\n  - \"@buf\"\n", true, function()
+      open()
+      send("hello")
+      deliver("hi there")
+      chat.pin("@tree")
+      local in_buf, out_buf = input_buf(), find_buf("ai-chat")
+      local in_win, out_win = find_win("ai-chat-input"), find_win("ai-chat")
+
+      send("/clear")
+      eq(input_buf(), in_buf)
+      eq(find_buf("ai-chat"), out_buf)
+      eq(find_win("ai-chat-input"), in_win)
+      eq(find_win("ai-chat"), out_win)
+      eq(winbar(in_win), "📌 @buf @tree")
+      assert(out_text():find("--- cleared ---", 1, true), out_text())
+
+      chat.close()
+      chat.open(OPTS)
+      eq(input_buf(), in_buf)
+      eq(find_buf("ai-chat"), out_buf)
+      eq(winbar(find_win("ai-chat-input")), "📌 @buf @tree")
+    end)
+  end,
+
+  ["notify: hidden normal completion appends output and notifies once"] = function()
+    open()
+    send("hello")
+    local rec = pending
+    assert(rec)
+    pending = nil
+    chat.close()
+
+    local msgs = with_notify(function()
+      rec.req.on_text("hidden answer")
+      rec.req.on_done()
+      rec.req.on_exit(0)
+      flush()
+    end)
+    local infos = info_notifications(msgs)
+    eq(#infos, 1)
+    eq(infos[1].msg, "Response complete (chat hidden)")
+    eq(#msgs, 1)
+    assert(out_text():find("hidden answer", 1, true), out_text())
+    eq(find_win("ai-chat"), nil)
+
+    chat.open(OPTS)
+    assert(out_text():find("hidden answer", 1, true), out_text())
+  end,
+
+  ["notify: visible completion emits no completion notification"] = function()
+    open()
+    send("hello")
+    local msgs = with_notify(function()
+      deliver("visible answer")
+    end)
+    eq(#msgs, 0)
+  end,
+
+  ["notify: hidden error emits only the error notification"] = function()
+    open()
+    send("hello")
+    local rec = pending
+    assert(rec)
+    pending = nil
+    chat.close()
+
+    local msgs = with_notify(function()
+      rec.req.on_error("hidden boom")
+      flush()
+    end)
+    local errs = error_notifications(msgs)
+    eq(#errs, 1)
+    eq(errs[1].msg, "hidden boom")
+    eq(#info_notifications(msgs), 0)
+    assert(out_text():find("[ERROR] hidden boom", 1, true), out_text())
+  end,
+
+  ["notify: hidden Stop allow notifies once and runs Stop"] = function()
+    local stop_calls = 0
+    local content = hooks_settings({
+      Stop = { { hooks = { command_hook("s1") } } },
+    })
+    with_hooks(content, function(spec)
+      local stdin = vim.json.decode(spec.stdin)
+      if stdin.prompt then return { ok = true, stdout = "{}" } end
+      stop_calls = stop_calls + 1
+      return { ok = true, stdout = "{}" }
+    end, function()
+      open()
+      send("hello")
+      local rec = pending
+      assert(rec)
+      pending = nil
+      chat.close()
+      local msgs = with_notify(function()
+        rec.req.on_text("hidden answer")
+        rec.req.on_done()
+        rec.req.on_exit(0)
+        flush()
+      end)
+      eq(stop_calls, 1)
+      eq(#calls, 1)
+      local infos = info_notifications(msgs)
+      eq(#infos, 1)
+      eq(infos[1].msg, "Response complete (chat hidden)")
+    end)
+  end,
+
+  ["notify: hidden Stop failure notifies once after error line"] = function()
+    local content = hooks_settings({
+      Stop = { { hooks = { command_hook("s1") } } },
+    })
+    with_hooks(content, function(spec)
+      local stdin = vim.json.decode(spec.stdin)
+      if stdin.prompt then return { ok = true, stdout = "{}" } end
+      return { ok = false, reason = "exit code 7" }
+    end, function()
+      open()
+      send("hello")
+      local rec = pending
+      assert(rec)
+      pending = nil
+      chat.close()
+      local msgs = with_notify(function()
+        rec.req.on_text("answer")
+        rec.req.on_done()
+        rec.req.on_exit(0)
+        flush()
+      end)
+      eq(#calls, 1)
+      local infos = info_notifications(msgs)
+      eq(#infos, 1)
+      eq(infos[1].msg, "Response complete (chat hidden)")
+      assert(out_text():find("[ERROR] hook Stop: exit code 7", 1, true), out_text())
+    end)
+  end,
+
+  ["notify: hidden Stop resend notifies only after final completion"] = function()
+    local loads, runs = 0, {}
+    local content = hooks_settings({
+      UserPromptSubmit = { { hooks = { command_hook("p1") } } },
+      Stop = { { hooks = { command_hook("s1") } } },
+    })
+    local function run_hook(spec)
+      local stdin = vim.json.decode(spec.stdin)
+      table.insert(runs, spec.command)
+      if stdin.prompt then
+        return { ok = true, stdout = "{}" }
+      end
+      return { ok = true, stdout = vim.json.encode({ decision = "block", reason = "fix it" }) }
+    end
+    with_stub(hooks, "default_deps", function()
+      return {
+        filereadable = function()
+          loads = loads + 1
+          return 1
+        end,
+        secure_read = function() return content end,
+        run = run_hook,
+      }
+    end, function()
+      open()
+      send("hello")
+      local loads_after_send = loads
+      assert(loads_after_send >= 1)
+      local first = pending
+      assert(first)
+      pending = nil
+      local in_buf, out_buf = input_buf(), find_buf("ai-chat")
+      chat.close()
+
+      with_notify(function(messages)
+        first.req.on_text("first answer")
+        first.req.on_done()
+        first.req.on_exit(0)
+        flush()
+        eq(#messages, 0)
+        eq(#calls, 2)
+        eq(find_win("ai-chat"), nil)
+        eq(find_win("ai-chat-input"), nil)
+        eq(input_buf(), in_buf)
+        eq(find_buf("ai-chat"), out_buf)
+        eq(loads, loads_after_send)
+        eq(runs, { "p1", "s1" })
+        eq(last_payload().messages, {
+          { role = "user", content = "hello" },
+          { role = "assistant", content = "first answer" },
+          { role = "user", content = "fix it" },
+        })
+
+        local second = pending
+        assert(second)
+        pending = nil
+        second.req.on_text("second answer")
+        second.req.on_done()
+        second.req.on_exit(0)
+        flush()
+        eq(runs, { "p1", "s1", "s1" })
+        eq(loads, loads_after_send)
+        local infos = info_notifications(messages)
+        eq(#infos, 1)
+        eq(infos[1].msg, "Response complete (chat hidden)")
+        eq(find_win("ai-chat"), nil)
+        eq(find_win("ai-chat-input"), nil)
+        assert(out_text():find("second answer", 1, true), out_text())
+      end)
+    end)
+  end,
+
+  ["notify: hidden /retry completion notifies once"] = function()
+    open()
+    send("hello")
+    deliver("first answer")
+    send("/retry")
+    local rec = pending
+    assert(rec)
+    pending = nil
+    chat.close()
+    local msgs = with_notify(function()
+      rec.req.on_text("retry answer")
+      rec.req.on_done()
+      rec.req.on_exit(0)
+      flush()
+    end)
+    local infos = info_notifications(msgs)
+    eq(#infos, 1)
+    eq(infos[1].msg, "Response complete (chat hidden)")
+  end,
+
+  ["send: hidden public send is a no-op and does not open windows"] = function()
+    open()
+    send("hello")
+    deliver("hi there")
+    local in_buf, out_buf = input_buf(), find_buf("ai-chat")
+    chat.close()
+
+    vim.api.nvim_buf_set_lines(in_buf, 0, -1, false, { "hidden send" })
+    local before_out = out_text()
+    local before_calls = #calls
+    chat.send(OPTS)
+    eq(#calls, before_calls)
+    eq(find_win("ai-chat"), nil)
+    eq(find_win("ai-chat-input"), nil)
+    eq(input_text(), "hidden send")
+    eq(out_text(), before_out)
+    eq(input_buf(), in_buf)
+    eq(find_buf("ai-chat"), out_buf)
+
+    chat.open(OPTS)
+    eq(input_text(), "hidden send")
+    eq(vim.api.nvim_get_current_win(), find_win("ai-chat-input"))
+  end,
+
+  ["retry: hidden public retry works without opening windows and notifies once"] = function()
+    open()
+    send("hello")
+    deliver("first answer")
+    chat.close()
+    local before = #calls
+    with_notify(function(messages)
+      chat.retry(OPTS)
+      eq(#calls, before + 1)
+      eq(find_win("ai-chat"), nil)
+      eq(find_win("ai-chat-input"), nil)
+      chat.retry(OPTS)
+      chat.compact(OPTS)
+      eq(#calls, before + 1)
+
+      local rec = pending
+      assert(rec)
+      pending = nil
+      rec.req.on_text("hidden retry answer")
+      rec.req.on_done()
+      rec.req.on_exit(0)
+      flush()
+      local infos = info_notifications(messages)
+      eq(#infos, 1)
+      eq(infos[1].msg, "Response complete (chat hidden)")
+      eq(find_win("ai-chat"), nil)
+      assert(out_text():find("hidden retry answer", 1, true), out_text())
+    end)
+  end,
+
+  ["compact: hidden public compact works without opening windows and keeps summary"] = function()
+    open()
+    send("hello")
+    deliver("answer")
+    chat.close()
+    local before = #calls
+    with_notify(function(messages)
+      chat.compact(OPTS)
+      eq(#calls, before + 1)
+      eq(find_win("ai-chat"), nil)
+      local rec = pending
+      assert(rec)
+      pending = nil
+      rec.req.on_text("HIDDEN SUMMARY")
+      rec.req.on_done()
+      rec.req.on_exit(0)
+      flush()
+      eq(#info_notifications(messages), 0)
+      assert(out_text():find("--- compacted ---", 1, true), out_text())
+    end)
+    chat.open(OPTS)
+    send("next")
+    local payload = last_payload()
+    assert(payload.system:find("HIDDEN SUMMARY", 1, true), payload.system)
+    deliver("ok")
+  end,
+
+  ["workflow hidden: COMPLETE without candidates notifies once and restores HUD"] = function()
+    open()
+    chat.run_workflow(workflow_opts({ w = W_COMPLETE }), "w go")
+    deliver("A-out")
+    chat.close()
+    local msgs = with_notify(function()
+      deliver("ok\n[APPROVE]")
+    end)
+    local infos = info_notifications(msgs)
+    eq(#infos, 1)
+    eq(infos[1].msg, "Workflow COMPLETE finished (chat hidden)")
+    eq(#msgs, 1)
+    eq(find_win("ai-chat"), nil)
+
+    chat.open(OPTS)
+    local outwin = find_win("ai-chat")
+    assert(winbar(outwin):find("✓ COMPLETE", 1, true), winbar(outwin))
+    assert(out_text():find("--- workflow: COMPLETE (2 steps) ---", 1, true), out_text())
+    eq(vim.api.nvim_get_current_win(), find_win("ai-chat-input"))
+  end,
+
+  ["workflow hidden: COMPLETE with candidates only notifies candidates"] = function()
+    open()
+    local shown = {}
+    with_stub(diff, "show_diff_for_block", function(block) table.insert(shown, block) end, function()
+      chat.run_workflow(workflow_opts({ e = W_EDIT }), "e go")
+      chat.close()
+      local msgs = with_notify(function()
+        deliver(block_text("lua/target.lua", "old", "new"))
+      end)
+      local infos = info_notifications(msgs)
+      eq(#infos, 1)
+      assert(infos[1].msg:find("candidate block(s)", 1, true), infos[1].msg)
+      assert(infos[1].msg:find("Use gA", 1, true), infos[1].msg)
+      assert(not infos[1].msg:find("finished (chat hidden)", 1, true), infos[1].msg)
+      eq(#shown, 0)
+      eq(find_win("ai-chat"), nil)
+    end)
+  end,
+
+  ["workflow hidden: ABORT without candidates notifies once"] = function()
+    open()
+    chat.run_workflow(workflow_opts({ r = W_RULES }), "r go")
+    chat.close()
+    local msgs = with_notify(function()
+      deliver("bad")
+    end)
+    local infos = info_notifications(msgs)
+    eq(#infos, 1)
+    eq(infos[1].msg, "Workflow ABORT finished (chat hidden)")
+    eq(#msgs, 1)
+  end,
+
+  ["workflow hidden: API error ABORT has error and completion notifications"] = function()
+    open()
+    chat.run_workflow(workflow_opts({ r = W_RULES }), "r go")
+    local rec = pending
+    assert(rec)
+    pending = nil
+    chat.close()
+    local msgs = with_notify(function()
+      rec.req.on_error("api boom")
+      flush()
+    end)
+    local errs = error_notifications(msgs)
+    eq(#errs, 1)
+    eq(errs[1].msg, "api boom")
+    local infos = info_notifications(msgs)
+    eq(#infos, 1)
+    eq(infos[1].msg, "Workflow ABORT finished (chat hidden)")
+  end,
+
+  ["workflow: visible COMPLETE with no candidates emits no notification"] = function()
+    open()
+    chat.run_workflow(workflow_opts({ w = W_COMPLETE }), "w go")
+    deliver("A-out")
+    local msgs = with_notify(function()
+      deliver("ok\n[APPROVE]")
+    end)
+    eq(#msgs, 0)
+  end,
+
+  ["open: visible open only focuses input and keeps the session"] = function()
+    open()
+    send("hello")
+    deliver("hi")
+    local in_buf, out_buf = input_buf(), find_buf("ai-chat")
+    local out_win = find_win("ai-chat")
+    vim.api.nvim_set_current_win(out_win)
+    local wins_before = #vim.api.nvim_list_wins()
+    chat.open(OPTS)
+    eq(vim.api.nvim_get_current_win(), find_win("ai-chat-input"))
+    eq(#vim.api.nvim_list_wins(), wins_before)
+    eq(input_buf(), in_buf)
+    eq(find_buf("ai-chat"), out_buf)
+    assert(out_text():find("hi", 1, true), out_text())
   end,
 }

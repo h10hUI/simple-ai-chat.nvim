@@ -29,7 +29,7 @@
 | `state.summary` | `string` or `nil` | `/compact` で作られた要約。セッションスコープ。`nil` なら要約なし |
 | `state.messages` | array | 通常チャットの履歴。`/compact` 成功時に空にする |
 
-- `state.summary` は `M.open` で `nil` に初期化する（`M.open` 内）。`M.close` の `reset_state` でも消える。`/clear` でも `nil` にする。
+- `state.summary` は新規セッション作成時に `nil` に初期化する。非表示・復元では保持し、`/quit` による破棄で消える。`/clear` でも `nil` にする。
 - 形式仕様の会話状態との対応:
   - `empty`: `state.messages` が空で `state.summary` が `nil`。
   - `active`: `state.messages` が空でなく、`state.summary` が `nil`。
@@ -39,7 +39,7 @@
 
 ### 実行条件
 
-`/compact` は入力ペインから送信する。`M.send` は `state.job_id` または `state.workflow` がある間、コマンドを処理しない。したがって実行中・workflow 中は `/compact` を受け付けない。
+`/compact` は入力ペインから送信する。`M.send` は `state.job_id` または `state.workflow` がある間、コマンドを処理しない。したがって実行中・workflow 中は `/compact` を受け付けない。非表示中の公開 `M.send` は no-op のため入力経路では起動されないが、公開 `M.compact(opts)` は `has_session()` と既存ガードを満たせば非表示でも同じセッションで動作し、ウィンドウを開かない。`/compact` は非表示完了通知の対象外。
 
 状態ごとの扱い:
 
@@ -111,13 +111,13 @@
 | `clearScenario` | `compacted` → `empty`、要約なし |
 | `sendNew`（compacted） | 通常送信は要約を保持したまま続く |
 | `invCompactHasSummary` | `/compact` 成功時は必ず `state.summary` を設定する |
-| `invEmptyHasNoSummary` | `/clear` と `M.open` で `state.summary = nil` |
+| `invEmptyHasNoSummary` | `/clear` と新規セッション作成で `state.summary = nil`（非表示からの復元では保持） |
 
 ## 実装
 
 | ファイル | 変更内容 |
 | --- | --- |
-| `lua/ai-chat/chat.lua` | `COMPACT_SYSTEM` を追加する。`M.open` で `state.summary = nil` を初期化する。`build_system` に要約を渡す経路を追加する。`M.compact(opts, full_rest)` を追加する。`build_cmd_ctx(opts)` に `compact` を追加する。 |
+| `lua/ai-chat/chat.lua` | `COMPACT_SYSTEM` を追加する。新規セッション作成時に `state.summary = nil` を初期化する（復元では保持）。`build_system` に要約を渡す経路を追加する。`M.compact(opts, full_rest)` を追加する。`build_cmd_ctx(opts)` に `compact` を追加する。 |
 | `lua/ai-chat/commands.lua` | `handlers.compact` を追加し、`ctx.compact(full_rest)` に委譲する。`handlers.clear` で `state.summary = nil` を追加する。 |
 | `lua/ai-chat/init.lua` | 変更なし（スラッシュコマンドとして到達する）。 |
 | `plugin/ai-chat.lua` | 変更なし。 |
@@ -146,4 +146,5 @@
 - workflow の step には要約を付けない。
 - 自動 compact や履歴長の閾値は設けない（要求にない）。
 - 要約の長さ上限・トランスクリプトの切り詰めは設けない（要求にない。必要になったら別仕様）。
+- 要約は非表示にしても保持し、`/quit` によるセッション破棄で消える。`/compact` の完了は非表示完了通知の対象にしない（通常チャットの完了通知は `request_chat` の最終完了のみ）。
 - 形式仕様の `conversation` / `summary` はモデル上の抽象状態であり、実装では `state.messages` と `state.summary` で表現する。
