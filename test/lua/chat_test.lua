@@ -1612,6 +1612,36 @@ return {
     end)
   end,
 
+  ["Stop resend failure removes the appended reason from history"] = function()
+    local run = function(spec)
+      local stdin = vim.json.decode(spec.stdin)
+      if stdin.prompt then return { ok = true, stdout = "{}" } end
+      return { ok = true, stdout = vim.json.encode({ decision = "block", reason = "fix it" }) }
+    end
+    local content = hooks_settings({
+      UserPromptSubmit = { { hooks = { command_hook("p1") } } },
+      Stop = { { hooks = { command_hook("s1") } } },
+    })
+    with_hooks(content, run, function()
+      open()
+      send("hello")
+      deliver("first answer")
+      eq(#calls, 2)
+      local rec = pending
+      pending = nil
+      rec.req.on_error("boom")
+      rec.req.on_exit(1)
+      flush()
+      -- 再送が失敗しても user が連続しない
+      send("next")
+      eq(last_payload().messages, {
+        { role = "user", content = "hello" },
+        { role = "assistant", content = "first answer" },
+        { role = "user", content = "next" },
+      })
+    end)
+  end,
+
   ["Stop allow completes without resending or showing a marker"] = function()
     local stop_calls = 0
     local content = hooks_settings({

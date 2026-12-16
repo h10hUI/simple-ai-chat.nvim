@@ -183,6 +183,31 @@ return {
     assert(elapsed_ms < 3000, "timeout waited too long: " .. elapsed_ms)
   end,
 
+  ["run_command succeeds for a hook that never reads stdin"] = function()
+    local dir = vim.fn.tempname()
+    vim.fn.mkdir(dir, "p")
+    for _ = 1, 20 do
+      local res = hooks.run_command({
+        command = "echo '{\"decision\":\"allow\"}'",
+        cwd = dir,
+        stdin = string.rep("x", 200000),
+        timeout_ms = 5000,
+      })
+      eq(res.ok, true)
+      eq(vim.trim(res.stdout), '{"decision":"allow"}')
+    end
+  end,
+
+  ["invalid timeouts fall back to the default"] = function()
+    local seen = {}
+    local deps = { run = function(spec) table.insert(seen, spec.timeout_ms); return { ok = true, stdout = "{}" } end }
+    hooks.run_prompt({
+      { command = "a", timeout = 0 },
+      { command = "b", timeout = -3 },
+    }, "p", "/project", deps)
+    eq(seen, { 10000, 10000 })
+  end,
+
   ["run_prompt runs commands in order and joins additionalContext"] = function()
     local seen = {}
     local deps = {

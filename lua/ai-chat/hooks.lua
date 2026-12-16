@@ -83,12 +83,14 @@ end
 -- 戻り値: { ok = true, stdout = string } または { ok = false, reason = string }
 function M.run_command(spec)
   local chunks = {}
+  local got_stdout = false
   local ok_start, job_id = pcall(vim.fn.jobstart, { "sh", "-c", spec.command }, {
     cwd = spec.cwd,
     env = { CLAUDE_PROJECT_DIR = spec.cwd },
     stdout_buffered = true,
     stderr_buffered = true,
     on_stdout = function(_, data)
+      got_stdout = true
       if data then table.insert(chunks, table.concat(data, "\n")) end
     end,
     on_stderr = function() end,
@@ -97,12 +99,9 @@ function M.run_command(spec)
     return { ok = false, reason = "failed to start" }
   end
 
-  local ok_send, written = pcall(vim.fn.chansend, job_id, spec.stdin)
-  if not ok_send or type(written) ~= "number" or written <= 0 then
-    pcall(vim.fn.chanclose, job_id, "stdin")
-    pcall(vim.fn.jobstop, job_id)
-    return { ok = false, reason = "stdin write failed" }
-  end
+  -- stdin を読まずに先に終了するフックでは書き込みが失敗しうる。成否は終了コードと
+  -- stdout で判断するため、書き込みエラーは致命にしない。
+  pcall(vim.fn.chansend, job_id, spec.stdin)
   pcall(vim.fn.chanclose, job_id, "stdin")
 
   local ok_wait, wait_result = pcall(vim.fn.jobwait, { job_id }, spec.timeout_ms)
@@ -113,6 +112,8 @@ function M.run_command(spec)
   elseif code ~= 0 then
     return { ok = false, reason = "exit code " .. tostring(code) }
   end
+  -- バッファ済み stdout のコールバックは jobwait 復帰後に届くことがあるため待つ
+  vim.wait(1000, function() return got_stdout end, 5)
   return { ok = true, stdout = table.concat(chunks, "") }
 end
 
@@ -145,8 +146,10 @@ function M.load(cwd, deps)
 end
 
 local function to_timeout_ms(seconds)
-  if type(seconds) ~= "number" then return M.DEFAULT_TIMEOUT * 1000 end
-  return math.max(0, math.floor(seconds * 1000))
+  if type(seconds) ~= "number" or seconds ~= seconds or seconds <= 0 or seconds == math.huge then
+    return M.DEFAULT_TIMEOUT * 1000
+  end
+  return math.max(1, math.floor(seconds * 1000))
 end
 
 -- コマンドの stdout をデコードする。空・空白のみ・不正な JSON は失敗。

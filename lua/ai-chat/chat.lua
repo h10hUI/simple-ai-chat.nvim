@@ -646,7 +646,7 @@ end
 -- 通常チャット要求を送信し、応答を state.messages に積む。
 -- /send と /retry が同じ送信経路（system の要約付与を含む）を使うために共通化する。
 -- hook_ctx は通常チャット送信だけが渡す。nil（/retry）では Stop フックを実行しない。
-local function request_chat(opts, model, hook_ctx)
+local function request_chat(opts, model, hook_ctx, on_fail)
   local ok, index = pcall(skills.prompt_index, vim.fn.getcwd())
   if not ok then index = nil end
   run_request(opts, {
@@ -659,6 +659,7 @@ local function request_chat(opts, model, hook_ctx)
         table.insert(state.messages, { role = "assistant", content = text })
       end
     end,
+    on_error = on_fail,
     on_complete = function()
       if not hook_ctx then return end
       local events = hook_ctx.settings and hook_ctx.settings.events
@@ -682,8 +683,17 @@ local function request_chat(opts, model, hook_ctx)
         )
         table.insert(marker_lines, "")
         output_append(marker_lines)
-        table.insert(state.messages, { role = "user", content = result.reason })
-        request_chat(opts, model, hook_ctx)
+        local reason_msg = { role = "user", content = result.reason }
+        table.insert(state.messages, reason_msg)
+        request_chat(opts, model, hook_ctx, function()
+          -- 再送が失敗したら、user が連続しないよう追加した reason を取り除く
+          for i = #state.messages, 1, -1 do
+            if state.messages[i] == reason_msg then
+              table.remove(state.messages, i)
+              break
+            end
+          end
+        end)
       end
     end,
   })
