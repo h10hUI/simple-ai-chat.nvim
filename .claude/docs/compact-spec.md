@@ -12,13 +12,13 @@
 
 - Deno の都度起動とプロトコル（stdin JSON / stdout delta + `[DONE]` / stderr）。要約も 1 リクエストとして同じ経路を使う。
 - `state.messages` を通常チャットの履歴の正本とする。要約を合成 user / assistant メッセージとして `state.messages` に積まない。
-- 通常送信の経路（`chat.lua:492` の `M.send`、`chat.lua:382` の `run_request`）。
+- 通常送信の経路（`chat.lua` の `M.send`、`chat.lua` の `run_request`）。
 - `build_system` の既存の順序（`BASE_SYSTEM` → `CLAUDE.md` → persona → `/system` → notice）。要約は通常チャットのときだけ、`CLAUDE.md` の後・persona の前に挿入する。
 - `/clear` の既存の挙動（`state.messages` と `state.workflow_edit_start` のクリア、`--- cleared ---` の表示）。`state.summary` のクリアだけ追加する。
 - `/workflow` の実行モデル。workflow の step は要約を system に付与しない。
 - 差分適用（`ga` / `gA`）と `@` コンテキストの 7 種類（`@buf` / `@bufs` / `@sel` / `@file:<path>` / `@diag` / `` @cmd:`<command>` `` / `@skill:<name>`）は変えない。`/compact` はこれらに触れない。要約生成の system にスキル一覧は入れない。
 - 出力ペインの仕様。
-- 入力ペインの既存キーマップと送信ガード（`chat.lua:493`）。
+- 入力ペインの既存キーマップと送信ガード（`M.send` の `state.job_id or state.workflow` 確認）。
 
 ## 設計
 
@@ -29,7 +29,7 @@
 | `state.summary` | `string` or `nil` | `/compact` で作られた要約。セッションスコープ。`nil` なら要約なし |
 | `state.messages` | array | 通常チャットの履歴。`/compact` 成功時に空にする |
 
-- `state.summary` は `M.open` で `nil` に初期化する（`chat.lua:229` 付近）。`M.close` の `reset_state` でも消える。`/clear` でも `nil` にする。
+- `state.summary` は `M.open` で `nil` に初期化する（`M.open` 内）。`M.close` の `reset_state` でも消える。`/clear` でも `nil` にする。
 - 形式仕様の会話状態との対応:
   - `empty`: `state.messages` が空で `state.summary` が `nil`。
   - `active`: `state.messages` が空でなく、`state.summary` が `nil`。
@@ -39,7 +39,7 @@
 
 ### 実行条件
 
-`/compact` は入力ペインから送信する。`M.send` は `state.job_id` または `state.workflow` がある間、コマンドを処理しない（`chat.lua:493`）。したがって実行中・workflow 中は `/compact` を受け付けない。
+`/compact` は入力ペインから送信する。`M.send` は `state.job_id` または `state.workflow` がある間、コマンドを処理しない。したがって実行中・workflow 中は `/compact` を受け付けない。
 
 状態ごとの扱い:
 
@@ -84,7 +84,7 @@
 
 ### `/clear` との関係
 
-`handlers.clear`（`commands.lua:5`）は次を行う。
+`handlers.clear`は次を行う。
 
 - `state.messages = {}`
 - `state.summary = nil`

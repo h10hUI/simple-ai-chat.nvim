@@ -12,11 +12,11 @@
 
 ## 変更不要な箇所
 
-- コードブロックの検出とヘッダ解釈: `lua/ai-chat/diff.lua:3` の `parse_header`、`diff.lua:11` の `parse_blocks`、`diff.lua:50` の `find_all_blocks`、`diff.lua:55` の `find_block_at_cursor`。ヘッダは ` ```<lang>:<path> `、パスが無い場合はチャットを開く直前にフォーカスしていた編集バッファ（`state.origin_win`）を対象にする。
+- コードブロックの検出とヘッダ解釈: `lua/ai-chat/diff.lua` の `parse_header`、`diff.lua` の `parse_blocks`、`diff.lua` の `find_all_blocks`、`diff.lua` の `find_block_at_cursor`。ヘッダは ` ```<lang>:<path> `、パスが無い場合はチャットを開く直前にフォーカスしていた編集バッファ（`state.origin_win`）を対象にする。
 - 対象からの読み書き: `diff.lua` の `read_target_lines`（バッファは `nvim_buf_get_lines`、パスは `readfile`）と `apply`（バッファは `nvim_buf_set_lines` のみ、パスは `writefile`）の分岐。対象の解決（`resolve_target`）は「対象の解決」節のとおりバッファ優先へ変更する。
 - ペアの走査: `diff.lua` の `scan_search_replace`、`parse_search_replace`。`apply_pairs` は逐次適用の規則を保ちつつ、複数一致の検査を追加する（「複数一致の扱い」節）。
-- 既存の `ga`: `chat.lua:600` の `apply_block_at_cursor` と `diff.lua:231` の `show_diff_for_block` の観測可能な挙動（vimdiff タブ、`<CR>` 適用、`q` キャンセル、`]]` / `[[`）は変えない。適用後の通知は対象の解決に従う（ロード済みバッファなら `Applied to buffer`、ディスクなら `Applied: <path>`）。
-- 既存の `gA`: `chat.lua:611` の `apply_all_blocks`、`state.diff_queue`、`state.workflow_edit_start` による範囲限定は変えない。
+- 既存の `ga`: `chat.lua` の `apply_block_at_cursor` と `diff.lua` の `show_diff_for_block` の観測可能な挙動（vimdiff タブ、`<CR>` 適用、`q` キャンセル、`]]` / `[[`）は変えない。適用後の通知は対象の解決に従う（ロード済みバッファなら `Applied to buffer`、ディスクなら `Applied: <path>`）。
+- 既存の `gA`: `chat.lua` の `apply_all_blocks`、`state.diff_queue`、`state.workflow_edit_start` による範囲限定は変えない。
 - 既存関数 `apply_block_at_cursor` / `apply_all_blocks` の関数本体は変更しない。`show_diff_for_block` / `review_block_pairs` は対象解決の変更だけを受ける。ペア単位の確認は新しい関数として追加する。
 - 全文置換形式（SEARCH/REPLACE マーカーが無いブロック）の扱いは変えない。
 - `@` コンテキストの 7 種類、入力ペインのキーマップ、Deno / プロトコル、出力ペインの仕様は変えない。

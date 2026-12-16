@@ -12,15 +12,15 @@
 
 ## 変更不要な箇所
 
-- 通常送信の経路: `lua/ai-chat/chat.lua:492` の `M.send`、`lua/ai-chat/chat.lua:382` の `run_request`、`lua/ai-chat/job.lua:17` の `job.start` と Deno プロトコル（stdin JSON / stdout delta + `[DONE]` / stderr）は変えない。
-- `state.messages` の意味: `{ role = "user" | "assistant", content = string }` の配列で、通常チャットの履歴だけを保持する。system は含めない。チャットを開くたびに `chat.lua:229` で空にする。
-- `state.prompt_history` と `<Up>` / `<Down>`（`chat.lua:660` の `history_prev`、`chat.lua:671` の `history_next`）の挙動は変えない。`/retry` 自体は `prompt_history` に追加しない。
-- `/clear`（`lua/ai-chat/commands.lua:5` の `handlers.clear`）の `state.messages` クリアは変えない。
+- 通常送信の経路: `lua/ai-chat/chat.lua` の `M.send`、`lua/ai-chat/chat.lua` の `run_request`、`lua/ai-chat/job.lua` の `job.start` と Deno プロトコル（stdin JSON / stdout delta + `[DONE]` / stderr）は変えない。
+- `state.messages` の意味: `{ role = "user" | "assistant", content = string }` の配列で、通常チャットの履歴だけを保持する。system は含めない。チャットを開くたび（`M.open`）に空にする。
+- `state.prompt_history` と `<Up>` / `<Down>`（`chat.lua` の `history_prev`、`chat.lua` の `history_next`）の挙動は変えない。`/retry` 自体は `prompt_history` に追加しない。
+- `/clear`（`lua/ai-chat/commands.lua` の `handlers.clear`）の `state.messages` クリアは変えない。
 - `/workflow` の実行モデル（各 step は独立した `messages` で、`state.messages` を参照・更新しない）は変えない。
-- 入力ペインの既存キーマップ（`chat.lua:209` の `setup_input_keymaps`）と送信ガード（`chat.lua:493` の `state.job_id or state.workflow`）は変えない。
+- 入力ペインの既存キーマップ（`chat.lua` の `setup_input_keymaps`）と送信ガード（`chat.lua` の `state.job_id or state.workflow`）は変えない。
 - `@` コンテキストの 7 種類（`@buf` / `@bufs` / `@sel` / `@file:<path>` / `@diag` / `` @cmd:`<command>` `` / `@skill:<name>`）と `context.lua` の `extract_tokens` の解析は変えない。`/retry <text>` は既存の展開経路を使う（引数なしの `/retry` は `@skill:` も再展開しない）。
 - 差分適用（`ga` / `gA`）は変えない。`/retry` は出力ペインの差分ブロックに触れない。
-- 出力ペインの `filetype=ai-chat` / Markdown / `nomodifiable` / 追記のみ（`chat.lua:246-251`）は変えない。
+- 出力ペインの `filetype=ai-chat` / Markdown / `nomodifiable` / 追記のみは変えない。
 
 ## 設計
 
@@ -39,7 +39,7 @@
 1. `[..., { user: U }]` — 応答が空、またはエラー・中断で assistant が積まれていない
 2. `[..., { user: U }, { assistant: A }]`
 
-`M.send` は user を 1 回だけ追加し（`chat.lua:521`）、`on_done` で本文が空でなければ assistant を追加する（`chat.lua:528-532`）。
+`M.send` は user を 1 回だけ追加し、`on_done` で本文が空でなければ assistant を追加する。
 
 不変条件（形式仕様 `invNoDuplicateLastPrompt` に対応）:
 
@@ -100,13 +100,13 @@
 
 ### 実行中・workflow 実行中
 
-`M.send` は入力の読み取りより前に `state.job_id or state.workflow` を確認し、真なら何もせずに返る（`chat.lua:493`）。したがって `/retry` / `/retry <text>` は、通常送信・再生成・`/workflow` の実行中にはコマンドとして処理されず、入力バッファもクリアされない。実行中の二重リクエストは発生しない。
+`M.send` は入力の読み取りより前に `state.job_id or state.workflow` を確認し、真なら何もせずに返る。したがって `/retry` / `/retry <text>` は、通常送信・再生成・`/workflow` の実行中にはコマンドとして処理されず、入力バッファもクリアされない。実行中の二重リクエストは発生しない。
 
 `/retry` 自体が開始したリクエストも `state.job_id` を持つため、完了・エラーまで次の `/retry` は受け付けない。
 
 ### エラー・中断後
 
-- `run_request` の `on_error`（`chat.lua:439`）は `state.job_id` を `nil` に戻すが、`state.messages` は変更しない。したがって対象 user は残り、`/retry` で再生成できる。
+- `run_request` の `on_error`は `state.job_id` を `nil` に戻すが、`state.messages` は変更しない。したがって対象 user は残り、`/retry` で再生成できる。
 - `<C-c>`（`M.stop_job`）で中断した場合も、assistant は `on_done` でしか追加されないため、`state.messages` は対象 user で終わる。再生成できる。
 - ストリーミング中に表示された途中までの本文は出力ペインに残るが、`state.messages` には入らない。
 - `on_done` で本文が空だった場合は assistant を追加しない。対象 user は残るため再生成できる。
