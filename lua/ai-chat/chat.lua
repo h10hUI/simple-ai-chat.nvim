@@ -391,6 +391,11 @@ end
 
 local function restore_session(opts)
   close_windows()
+  -- 元のウィンドウが閉じられた・別タブにある場合は、今フォーカスしている編集ウィンドウを対象にする。
+  if not (state.origin_win and vim.api.nvim_win_is_valid(state.origin_win)
+      and vim.api.nvim_win_get_tabpage(state.origin_win) == vim.api.nvim_get_current_tabpage()) then
+    state.origin_win = vim.api.nvim_get_current_win()
+  end
   create_output_window(opts)
   create_input_window(opts)
   vim.api.nvim_win_set_buf(state.output_win, state.output_buf)
@@ -398,6 +403,7 @@ local function restore_session(opts)
 
   update_winbar()
   update_output_winbar()
+  scroll_to_bottom(state.output_win, state.output_buf)
   focus_input()
 end
 
@@ -490,7 +496,9 @@ function M.open(opts, has_sel)
 end
 
 function M.close()
-  if not is_visible() then return end
+  -- 片方のウィンドウだけ残っている場合も閉じる。
+  local function valid(win) return win and vim.api.nvim_win_is_valid(win) end
+  if not (valid(state.output_win) or valid(state.input_win)) then return end
   close_windows()
 end
 
@@ -1111,10 +1119,12 @@ function M.resume_workflow(opts)
   end
 
   state.resume_pending = true
+  local gen = session_generation
   vim.ui.input({
     prompt = ("New max steps for workflow '%s' (current %d): "):format(resume.name, resume.max_steps),
     default = tostring(resume.max_steps + 10),
   }, function(input)
+    if gen ~= session_generation then return end
     state.resume_pending = nil
     if state.resume ~= resume or state.job_id or state.workflow then return end
     local trimmed = vim.trim(input or "")

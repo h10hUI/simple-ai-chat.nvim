@@ -1997,6 +1997,70 @@ return {
     if not ok then error(err) end
   end,
 
+  ["hide: restore scrolls the output pane to the latest line"] = function()
+    open()
+    send("hello")
+    deliver(string.rep("line\n", 200))
+    chat.close()
+    chat.open(OPTS)
+    local out_win = find_win("ai-chat")
+    eq(vim.api.nvim_win_get_cursor(out_win)[1], vim.api.nvim_buf_line_count(find_buf("ai-chat")))
+    discard_session()
+  end,
+
+  ["hide: restore falls back to the current window when origin_win is gone"] = function()
+    open()
+    chat.close()
+    vim.cmd("new")
+    local edit_win = vim.api.nvim_get_current_win()
+    local edit_buf = vim.api.nvim_get_current_buf()
+    vim.api.nvim_buf_set_lines(edit_buf, 0, -1, false, { "edit target" })
+    -- 元の origin_win を無効にするため、開いた時のウィンドウを閉じる。
+    local wins = vim.tbl_filter(function(w) return w ~= edit_win end, vim.api.nvim_tabpage_list_wins(0))
+    for _, w in ipairs(wins) do pcall(vim.api.nvim_win_close, w, true) end
+    local ok, err = pcall(function()
+      chat.open(OPTS)
+      send("@buf look")
+      local content = last_payload().messages[1].content
+      assert(content:find("edit target", 1, true), content)
+      deliver("ok")
+    end)
+    discard_session()
+    if not ok then error(err) end
+  end,
+
+  ["close: closes the remaining pane when only one chat window is left"] = function()
+    open()
+    local in_win = find_win("ai-chat-input")
+    vim.api.nvim_win_close(in_win, true)
+    assert(find_win("ai-chat"), "output pane should remain")
+    chat.close()
+    eq(find_win("ai-chat"), nil)
+    chat.open(OPTS)
+    assert(find_win("ai-chat") and find_win("ai-chat-input"), "restore must rebuild both panes")
+    discard_session()
+  end,
+
+  ["resume: stale max steps prompt does not touch a new session"] = function()
+    open()
+    local opts2 = workflow_opts({ m = W_MAX })
+    chat.run_workflow(opts2, "m go")
+    deliver("A-out")
+
+    local late
+    with_stub(vim.ui, "input", function(_, cb) late = cb end, function()
+      chat.resume_workflow(opts2)
+    end)
+    assert(late, "prompt should be open")
+
+    open() -- 旧セッションを破棄して新規セッションを作る
+    local sess_calls = #calls
+    late("5")
+    flush()
+    eq(#calls, sess_calls)
+    discard_session()
+  end,
+
   ["toggle_focus: restores a hidden session and switches focus"] = function()
     open()
     local in_buf, out_buf = input_buf(), find_buf("ai-chat")
