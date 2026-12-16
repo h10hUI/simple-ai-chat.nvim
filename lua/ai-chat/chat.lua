@@ -7,6 +7,7 @@ local workflow = require("ai-chat.workflow")
 local claude_md_loader = require("ai-chat.claude_md")
 local skills = require("ai-chat.skills")
 local stickies = require("ai-chat.stickies")
+local hooks = require("ai-chat.hooks")
 
 local BASE_SYSTEM = [[
 ファイルを修正するときは、必ず次の SEARCH/REPLACE 形式のコードブロックで変更部分のみを返してください。ファイル全文を返す必要はありません。
@@ -644,7 +645,8 @@ end
 
 -- 通常チャット要求を送信し、応答を state.messages に積む。
 -- /send と /retry が同じ送信経路（system の要約付与を含む）を使うために共通化する。
-local function request_chat(opts, model)
+-- hook_ctx は通常チャット送信だけが渡す。nil（/retry）では Stop フックを実行しない。
+local function request_chat(opts, model, hook_ctx)
   local ok, index = pcall(skills.prompt_index, vim.fn.getcwd())
   if not ok then index = nil end
   run_request(opts, {
@@ -655,6 +657,33 @@ local function request_chat(opts, model)
     on_done = function(text)
       if #text > 0 then
         table.insert(state.messages, { role = "assistant", content = text })
+      end
+    end,
+    on_complete = function()
+      if not hook_ctx then return end
+      local events = hook_ctx.settings and hook_ctx.settings.events
+      if not events then return end
+      local result = hooks.run_stop(
+        events.Stop or {},
+        state.messages,
+        hook_ctx.stop_hook_active,
+        hook_ctx.cwd,
+        hook_ctx.deps
+      )
+      if result.status == "failure" then
+        output_append({ "", "[ERROR] hook Stop: " .. result.reason, "" })
+      elseif result.decision == "block" and hook_ctx.resend_count == 0 then
+        hook_ctx.resend_count = 1
+        hook_ctx.stop_hook_active = true
+        local marker_lines = vim.split(
+          "[HOOK] Stop: " .. result.reason .. ", retrying",
+          "\n",
+          { plain = true }
+        )
+        table.insert(marker_lines, "")
+        output_append(marker_lines)
+        table.insert(state.messages, { role = "user", content = result.reason })
+        request_chat(opts, model, hook_ctx)
       end
     end,
   })
@@ -750,18 +779,53 @@ function M.send(opts)
   state.history_index = nil
   state.workflow_edit_start = nil
 
+  local cwd = vim.fn.getcwd()
+  local hook_deps = hooks.default_deps()
+  local loaded = hooks.load(cwd, hook_deps)
+  local notice_lines = hooks.notice_lines(loaded.status)
+  if #notice_lines > 0 then
+    output_append(notice_lines)
+  end
+
   local effective_prompt = apply_stickies(prompt)
   local model = current_model(opts)
   local user_content, display_blocks = context.build_user_content(effective_prompt, state)
+
+  local hook_display = nil
+  if loaded.status == "valid" then
+    local result = hooks.run_prompt(loaded.events.UserPromptSubmit or {}, prompt, cwd, hook_deps)
+    if result.status == "failure" then
+      hook_display = "[ERROR] hook UserPromptSubmit: " .. result.reason
+    elseif result.context then
+      user_content = user_content .. "\n\n" .. result.context
+      hook_display = "[HOOK] UserPromptSubmit: " .. result.context
+    end
+  end
 
   local out = user_lines(prompt, display_blocks)
   table.insert(out, "**" .. model .. "**:")
   table.insert(out, "")
   output_append(out)
 
+  if hook_display then
+    local display_lines = vim.split(hook_display, "\n", { plain = true })
+    table.insert(display_lines, "")
+    output_append(display_lines)
+  end
+
   table.insert(state.messages, { role = "user", content = user_content })
 
-  request_chat(opts, model)
+  local hook_ctx = nil
+  if loaded.status == "valid" then
+    hook_ctx = {
+      settings = loaded,
+      resend_count = 0,
+      stop_hook_active = false,
+      cwd = cwd,
+      deps = hook_deps,
+    }
+  end
+  request_chat(opts, model, hook_ctx)
 end
 
 -- 直近の user 要求を履歴重複なしで再生成する。

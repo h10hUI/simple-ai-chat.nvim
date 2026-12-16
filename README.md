@@ -18,6 +18,7 @@ script spawned per request via `jobstart()`. No Neovim plugin dependencies.
 - Input completion with `<C-x><C-o>`
 - Per-model provider routing (Claude / DeepSeek / other Anthropic-compatible endpoints)
 - Automatic `CLAUDE.md` loading with `@import` expansion
+- Project hooks from `.claude/settings.json` (`UserPromptSubmit` / `Stop`) for normal chat
 
 ## Requirements
 
@@ -395,6 +396,32 @@ On every send, these are added to the system prompt (before any `/system` text):
 
 See [claude-md-import-spec.md](.claude/docs/claude-md-import-spec.md).
 
+### Project hooks (.claude/settings.json)
+
+Normal chat executes Claude Code command hooks declared in the project's
+`.claude/settings.json` (only `hooks.UserPromptSubmit` and `hooks.Stop`):
+
+- The file is read on every normal send after the same trust check as default
+  stickies (`filereadable` → `vim.secure.read`). `matcher` is ignored; only
+  entries with `type: "command"` run, in declaration order. `timeout` is in
+  seconds (default 10).
+- A missing file is silent. An untrusted file prints an `[info]` line; invalid
+  JSON or hook shape prints an `[ERROR]` line. In both cases hooks are skipped
+  and the send continues.
+- `UserPromptSubmit` receives `{"prompt": ...}` on stdin and appends
+  `hookSpecificOutput.additionalContext` to the end of the user message
+  (blank-line separated, not the system prompt) and shows it in the output pane.
+- `Stop` runs only after a normally completed response and receives
+  `{"transcript_path": ..., "stop_hook_active": ...}` (a temporary jsonl of the
+  current history, deleted afterward). A `decision: "block"` response is
+  retried once: the first reply stays, `reason` is added as a user message, and
+  the resent `Stop` receives `stop_hook_active: true`; a second block is ignored.
+- Hook failures (non-zero exit, stdin write failure, timeout, invalid JSON
+  output) print `[ERROR] hook <Event>: <reason>` and never stop the send or reply.
+- `/retry`, `/workflow` steps, and `/compact` never run hooks.
+
+See [hooks-spec.md](.claude/docs/hooks-spec.md).
+
 ## How it works
 
 ```
@@ -406,6 +433,7 @@ Neovim (Lua)
   ├── Slash commands       (lua/ai-chat/commands.lua)
   ├── Completion           (lua/ai-chat/completion.lua)
   ├── Skills               (lua/ai-chat/skills.lua)
+  ├── Hooks                (lua/ai-chat/hooks.lua)
   ├── Workflows            (lua/ai-chat/workflow.lua)
   ├── Diff & apply         (lua/ai-chat/diff.lua)
   └── jobstart() → Deno    (lua/ai-chat/job.lua)
