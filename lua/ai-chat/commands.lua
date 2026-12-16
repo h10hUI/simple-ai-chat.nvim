@@ -15,7 +15,7 @@ function handlers.clear(state, _, _, ctx)
 end
 
 function handlers.quit(_, _, _, ctx)
-  ctx.close()
+  ctx.destroy()
 end
 
 local function contains(list, v)

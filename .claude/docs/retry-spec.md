@@ -13,7 +13,7 @@
 ## 変更不要な箇所
 
 - 通常送信の経路: `lua/ai-chat/chat.lua` の `M.send`、`lua/ai-chat/chat.lua` の `run_request`、`lua/ai-chat/job.lua` の `job.start` と Deno プロトコル（stdin JSON / stdout delta + `[DONE]` / stderr）は変えない。
-- `state.messages` の意味: `{ role = "user" | "assistant", content = string }` の配列で、通常チャットの履歴だけを保持する。system は含めない。チャットを開くたび（`M.open`）に空にする。
+- `state.messages` の意味: `{ role = "user" | "assistant", content = string }` の配列で、通常チャットの履歴だけを保持する。system は含めない。新規セッション作成時（`M.open` の非復元経路）に空にする（非表示からの復元では保持）。
 - `state.prompt_history` と `<Up>` / `<Down>`（`chat.lua` の `history_prev`、`chat.lua` の `history_next`）の挙動は変えない。`/retry` 自体は `prompt_history` に追加しない。
 - `/clear`（`lua/ai-chat/commands.lua` の `handlers.clear`）の `state.messages` クリアは変えない。
 - `/workflow` の実行モデル（各 step は独立した `messages` で、`state.messages` を参照・更新しない）は変えない。
@@ -51,7 +51,7 @@
 
 ### `/retry`（引数なし）
 
-前提: チャットが開いている、`state.job_id` と `state.workflow` がない、対象 user がある。
+前提: セッションが生きている（`has_session()`。非表示でも可）、`state.job_id` と `state.workflow` がない、対象 user がある。非表示中の公開 `M.retry` はバッファを書き換えて同じセッションで実行し、ウィンドウを開かない。
 
 手順:
 
@@ -102,7 +102,7 @@
 
 `M.send` は入力の読み取りより前に `state.job_id or state.workflow` を確認し、真なら何もせずに返る。したがって `/retry` / `/retry <text>` は、通常送信・再生成・`/workflow` の実行中にはコマンドとして処理されず、入力バッファもクリアされない。実行中の二重リクエストは発生しない。
 
-`/retry` 自体が開始したリクエストも `state.job_id` を持つため、完了・エラーまで次の `/retry` は受け付けない。
+`/retry` 自体が開始したリクエストも `state.job_id` を持つため、完了・エラーまで次の `/retry` は受け付けない。公開 `M.retry` は `has_session()` で判定し、非表示でも同じガードで動作する。非表示中の最終完了は `vim.notify`（INFO・title `ai-chat`、文言 `Response complete (chat hidden)`）で 1 回通知する（`/retry` は `hook_ctx` を持たないため常に最終完了）。
 
 ### エラー・中断後
 

@@ -51,7 +51,7 @@ Claude Code 側の `settings.json`（`env`）は Claude Code の中だけで有�
 
 - キー未設定時はエラーで中断する（Anthropic キーへのフォールバックはしない）。
 - `--- usage: ... ---` 表示は DeepSeek でも現行ロジックのまま出す（cache 系フィールドが無ければ省略される）。
-- `/clear` は `session_model` をリセットしない。`/model` で切り替えたモデル（と、そのモデルで決まる provider）はチャットを閉じるまで維持される。デフォルトモデル（`opts.model`）に戻るのはチャットを開き直したとき。
+- `/clear` は `session_model` をリセットしない。`/model` で切り替えたモデル（と、そのモデルで決まる provider）はチャットを非表示にしても維持され、`/quit` またはセッション破棄後の新規オープンまで保持される。デフォルトモデル（`opts.model`）に戻るのは新規セッションを作ったとき。
 - `deno/main.ts` は変更しない（provider 利用時は `ANTHROPIC_API_KEY` が注入済みで、未設定のケースは Lua 側で先に弾く）。
 
 ## 実装

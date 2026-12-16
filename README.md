@@ -19,6 +19,7 @@ script spawned per request via `jobstart()`. No Neovim plugin dependencies.
 - Per-model provider routing (Claude / DeepSeek / other Anthropic-compatible endpoints)
 - Automatic `CLAUDE.md` loading with `@import` expansion
 - Project hooks from `.claude/settings.json` (`UserPromptSubmit` / `Stop`) for normal chat
+- Hide/restore chat without losing the session; `/quit` discards it
 
 ## Requirements
 
@@ -90,7 +91,9 @@ vim.keymap.set("n", "<leader>cq", "<Cmd>AiChatClose<CR>", { desc = "ai-chat: clo
 1. Press `<leader>ac` to open the chat. Type in the lower pane and send with `<CR>` (normal mode) or `<C-CR>` (insert mode).
 2. Attach context with `@` tokens: `@buf explain this code`, `@file:src/main.ts find the bug`.
 3. When Claude returns a code block, press `ga` on it in the output pane to review the diff and apply it.
-4. `<leader>aq` closes the chat.
+4. `<leader>aq` hides the chat. Open it again with `<leader>ac` to restore the
+   same session (history, sticky context, draft, running jobs, workflow state).
+   Use `/quit` when you want to discard the session.
 
 ## Usage
 
@@ -102,9 +105,16 @@ vim.keymap.set("n", "<leader>cq", "<Cmd>AiChatClose<CR>", { desc = "ai-chat: clo
 | --- | --- |
 | `<leader>ac` | Open chat / toggle focus between panes |
 | `<leader>ac` (visual) | Open chat with the selection as `@sel` |
-| `<leader>aq` | Close chat |
+| `<leader>aq` | Hide chat (session and buffers are kept) |
 
-User commands: `:AiChatOpen`, `:AiChatClose`, `:AiChatToggle`.
+User commands: `:AiChatOpen` (open / restore), `:AiChatClose` (hide), `:AiChatToggle` (open / restore / toggle focus).
+
+Hiding closes only the input/output windows. Buffers, session state and running
+requests or workflows stay alive; a hidden completion sends one INFO
+`vim.notify`. Restoring reattaches the existing buffers to new windows in the
+current tab without reloading stickies or resetting state. `/quit` destroys the
+session (windows, buffers, state, running job). See
+[hide-restore-spec.md](.claude/docs/hide-restore-spec.md).
 
 The global keymaps are not created when `vim.g.ai_chat_default_keymaps = 0` is
 set before the plugin loads. User commands are always available.
@@ -192,7 +202,7 @@ Details: [cmd-context-spec.md](.claude/docs/cmd-context-spec.md),
 
 Pinned tokens are attached to every send and shown in the input pane's winbar
 (e.g. `📌 @buf @diag`). Tokens already in the prompt are not duplicated. They
-last for the session (reset when the chat is closed).
+last for the session (kept while hidden; reset by `/quit` or a new session).
 
 | Action | How |
 | --- | --- |
@@ -215,8 +225,9 @@ stickies:
   Anything else ignores the whole file with a warning.
 - Invalid tokens (including `@cmd:` and arguments containing spaces) are skipped
   one by one with a warning. `@sel` only has content in a session opened from a selection (otherwise a warning is shown).
-- Read once when the chat opens, through Neovim's trust check. `/pin` / `/unpin`
-  never write back to the file.
+- Read once when a new session is created, through Neovim's trust check.
+  Restoring a hidden chat does not reload them. `/pin` / `/unpin` never write
+  back to the file.
 
 Details: [default-stickies-spec.md](.claude/docs/default-stickies-spec.md).
 
@@ -225,7 +236,7 @@ Details: [default-stickies-spec.md](.claude/docs/default-stickies-spec.md).
 | Command | Action |
 | --- | --- |
 | `/clear` | Clear conversation history, summary and workflow state (the output log stays) |
-| `/quit` | Close chat |
+| `/quit` | Discard the session and close its windows/buffers |
 | `/pin <tokens...>` | Add tokens to sticky context |
 | `/unpin [tokens...]` | Remove tokens (all if none given) |
 | `/model [name]` | Switch the session model; without a name, show the current one |
@@ -265,7 +276,7 @@ Notes:
 
 - Do not point `ANTHROPIC_BASE_URL` at a provider in your shell (it would also
   redirect tools such as Claude Code). Keep the endpoint in `providers`.
-- `/clear` keeps the session model; it resets when the chat is closed.
+- `/clear` keeps the session model; it is kept while hidden and resets when the session is discarded (`/quit`).
 - DeepSeek models may think before answering, so a very small `max_tokens` can
   yield an empty reply.
 
@@ -312,13 +323,13 @@ until the reviewer approves or `max_steps` (default 10) is reached.
 | Progress | Output winbar: `▶ <workflow> · <step> · <n>/<max> · <MM:SS> · usage ...` |
 | Result | `✓ COMPLETE · <n> steps · <MM:SS>` or `✗ ABORT (<reason>)` |
 | Summary | Appended on exit: result, last marker, time, usage, diff candidates |
-| Review | If there are candidates and you are in a chat pane, the `gA` queue opens |
+| Review | If there are candidates and you are in a chat pane, the `gA` queue opens (hidden: notification only) |
 | Resume | `R` in the output pane after an `ABORT` |
 
 `R` retries the failed step (API error, stop, bad marker). For `max_steps` it
 asks for a new limit (default: current + 10) and continues with the next step.
 It never re-expands `@` tokens, re-runs `@cmd`, or reloads definitions. The held
-state is dropped by the next `/workflow`, `/clear`, or closing the chat.
+state is dropped by the next `/workflow`, `/clear`, or `/quit` (hiding keeps it).
 
 **Defining workflows**
 

@@ -32,9 +32,9 @@
 `commands.lua` は `opts` を知らないため、`chat.lua` の `build_cmd_ctx(opts)` が作る `ctx` に取得関数を載せる。
 
 - `ctx` に `current_model` フィールド（引数なし関数）を追加する。返り値は `state.session_model or opts.model`。
-- クロージャは `chat.lua` のモジュールローカル `state` を upvalue として参照するため、`reset_state()` による `state` の差し替え（チャット再オープン）後も新しい `state` を見る。
+- クロージャは `chat.lua` のモジュールローカル `state` を upvalue として参照するため、`reset_state()` による `state` の差し替え（新規セッション作成・`/quit`）後も新しい `state` を見る（非表示・復元では同じ `state` を保持する）。
 - ハンドラ側は `ctx.current_model()` を呼ぶだけにし、`session_model or default` の判定式を `commands.lua` に複製しない（送信時と表示が必ず一致する）。
-- 既存の `ctx` フィールド（`append_output_lines` / `update_winbar` / `close` / `run_workflow`）は変更しない。追加は 1 フィールドのみ。
+- 既存の `ctx` フィールド（`append_output_lines` / `update_winbar` / `update_output_winbar` / `destroy` / `run_workflow` / `retry` / `compact` / `list_skills`）は変更しない。`hidden`・復元に伴う追加フィールドはない。
 
 `default_model = opts.model` を素の値として渡し、`commands.lua` 側で `state.session_model or ctx.default_model` と書く案は、判定式が 2 箇所に散るため採らない。
 
@@ -69,7 +69,7 @@
 - 引数なしの出力は切り替え時と同じ `--- model: <name> ---` 形式にする。`(session)` / `(default)` のような由来表示は付けない（実効モデルが分かれば目的を満たし、出力体裁を増やさない）。
 - provider 名（`providers` の `match` 先）は表示しない。モデル名から自明であり、表示項目を増やすと provider 解決の知識が UI 層に漏れる。
 - 判定式は `chat.lua` に集約する（`ctx.current_model`）。`commands.lua` 側にモデル解決ロジックを持たせない。
-- `/clear` は `state.session_model` をリセットしない（`handlers.clear` の実装どおり）。チャットを開き直すとリセットされ、表示値は常に「実際に次回使われる値」と一致する。
+- `/clear` は `state.session_model` をリセットしない（`handlers.clear` の実装どおり）。非表示にしても維持され、`/quit` またはセッション破棄後の新規オープンでリセットされる。表示値は常に「実際に次回使われる値」と一致する。
 - 引数なし実行時に「利用可能なモデル一覧」は出さない（スコープ外）。
 
 ## 未対応（スコープ外）

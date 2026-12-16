@@ -11,7 +11,7 @@ local function make_ctx(opts)
     end,
     update_winbar = function() end,
     update_output_winbar = function() end,
-    close = function() end,
+    destroy = opts.destroy or function() end,
     run_workflow = function() end,
     current_model = opts.current_model or function()
       return opts.current_value or "stub-default"
@@ -113,6 +113,17 @@ return {
     assert(state.hud == nil, "hud not cleared")
     assert(state.resume == nil, "resume not cleared")
     assert(state.resume_pending == nil, "resume_pending not cleared")
+  end,
+
+  ["/quit delegates to ctx.destroy instead of closing"] = function()
+    local destroyed = 0
+    local ctx = make_ctx({
+      destroy = function() destroyed = destroyed + 1 end,
+    })
+    ctx.close = function() error("ctx.close must not be used for /quit") end
+    local handled = commands.handle("/quit", {}, ctx)
+    assert(handled == true, "quit should be handled")
+    assert(destroyed == 1, "ctx.destroy not called")
   end,
 
   ["/retry delegates the rest of the prompt to ctx.retry"] = function()

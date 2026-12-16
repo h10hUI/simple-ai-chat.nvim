@@ -51,19 +51,20 @@
 
 ### セッションと再読込
 
-- 読み込みはチャットを開くときだけ。既に開いている場合の early return を維持し、再読込・キャッシュをしない。
-- `/pin` / `/unpin` は `state.stickies` だけを変え、ファイルへ書き戻さない。開き直すとファイル由来の既定に戻る。
+- 読み込みは新規セッションを作るときだけ（`M.open` の非復元経路）。非表示からの復元では再読込・trust 確認・警告の再出力をしない。キャッシュもしない。
+- `/pin` / `/unpin` は `state.stickies` だけを変え、ファイルへ書き戻さない。非表示では維持し、`/quit` 後やバッファ消失後の新規セッションではファイル由来の既定に戻る（`/clear` では維持）。
 - `/clear` はスティッキーを維持する（既存挙動）。
+- 詳細な hide/restore の境界は [hide-restore-spec.md](hide-restore-spec.md)。
 
 ## 実装
 
 | ファイル | 変更内容 |
 | --- | --- |
 | `lua/ai-chat/stickies.lua`（新規） | `PATH` / `parse` / `is_valid_token` / `validate` / `notice_lines` / `default_deps` / `load` を追加する。 |
-| `lua/ai-chat/chat.lua` | `M.open` で入出力バッファ生成後・`update_winbar` 前に `stickies.load(vim.fn.getcwd())` を呼び、`state.stickies` と警告ブロックを設定する。 |
+| `lua/ai-chat/chat.lua` | 新規セッション作成経路（`M.open` の非復元経路）で入出力バッファ生成後・`update_winbar` 前に `stickies.load(vim.fn.getcwd())` を呼び、`state.stickies` と警告ブロックを設定する。復元経路では呼ばない。 |
 | `lua/ai-chat/commands.lua` | `M.CMD_PIN_ERROR` を追加し、`handlers.pin` と `stickies.notice_lines` が同じ文言を使う。 |
 | `test/lua/stickies_test.lua`（新規） | `parse` / `is_valid_token` / `validate` / `notice_lines` / `load` の単体テスト。 |
-| `test/lua/chat_test.lua` | open 連携（winbar・送信 payload・警告・trust・セッション・再 open・workflow 1 回付与）。 |
+| `test/lua/chat_test.lua` | open 連携（winbar・送信 payload・警告・trust・セッション・再 open・workflow 1 回付与）。hide/restore では復元時に再読込・trust 確認・警告再出力をしないこと、`/quit` やバッファ消失後の新規セッションで再読込されることを検証する。 |
 
 ## 決定事項
 

@@ -54,6 +54,7 @@ Neovim 上で動作する AI チャットプラグイン。**Lua（UI／Neovim �
 | `skills-spec.md` | `@skill:<name>` によるスキル本文の展開、通常チャットの system へのスキル索引、`/skills`、`@skill:` の omnifunc 補完 |
 | `default-stickies-spec.md` | プロジェクト既定スティッキー（`<cwd>/.ai-chat/stickies.yaml` のサブセット YAML・トークン検証・trust・警告・セッション初期値） |
 | `hooks-spec.md` | 通常チャットの `UserPromptSubmit` / `Stop` フック（`.claude/settings.json` の公式ネスト形式・trust・失敗時継続・`Stop` の 1 回再送） |
+| `hide-restore-spec.md` | チャットの非表示（ウィンドウのみ閉じ、バッファ・セッション・実行中ジョブを保持）と復元（既存バッファを再アタッチ）、`/quit` による破棄、非表示中の完了通知 |
 
 ## リポジトリ構成と開発コマンド
 

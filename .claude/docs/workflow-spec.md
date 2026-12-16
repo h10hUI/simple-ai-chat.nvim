@@ -182,7 +182,7 @@ workflows = {
 | COMPLETE | `✓ COMPLETE · <実行数> steps · <MM:SS>` |
 | ABORT | `✗ ABORT (<理由>)` |
 
-- COMPLETE / ABORT の HUD は、次の `/workflow` 実行・`/clear`・チャットを閉じるまで保持する。
+- COMPLETE / ABORT の HUD は、次の `/workflow` 実行・`/clear`・`/quit`（セッション破棄）まで保持する。非表示にしても保持し、復元時に `BufWinEnter` で winbar を復元する。
 - HUD の内容は `state.hud`（スナップショット）を真実とし、表示は `workflow.hud_text()` で組み立てる。出力ペインが隠れている間も状態は保持し、出力バッファが再表示されたとき（`BufWinEnter`）に winbar を復元する。
 - 入力ペインの winbar（スティッキー表示）とは独立している。片方の更新がもう片方を壊さない。
 - usage は workflow 実行中の累積値を出す。復帰を挟んだ場合も、中断までの累積に復帰後の分を足す。中断してから `R` を押すまでの待ち時間は経過時間に含めない。
@@ -201,8 +201,8 @@ gA で適用候補を確認できます（自動適用はしません）。 | gA
 ```
 
 - 「適用候補」は `state.workflow_edit_start` 以降に現れたコードブロック（`gA` と同じ範囲）で、`edits = true` の step を一度も実行していなければ 0 件。
-- 候補が 1 件以上で、終了時点のカレントウィンドウが入力ペインまたは出力ペインなら、`gA` と同じキューを開く。ウィンドウがそれ以外なら開かず、`Workflow <RESULT>: <n> candidate block(s). Use gA in the output pane.` と通知するだけ（フォーカスは動かさない）。
-- 候補が 0 件なら何も開かず、サマリで「確認できる変更ブロックはありません」と伝える。自動 diff は確認用の表示であり、**決して自動適用しない**。
+- 候補が 1 件以上で、終了時点のカレントウィンドウが入力ペインまたは出力ペインなら、`gA` と同じキューを開く。ウィンドウがそれ以外なら開かず、`Workflow <RESULT>: <n> candidate block(s). Use gA in the output pane.` と通知するだけ（フォーカスは動かさない）。非表示中も diff は開かず、この候補通知だけを出す（完了通知は重複させない）。
+- 候補が 0 件なら何も開かず、サマリで「確認できる変更ブロックはありません」と伝える。非表示中はさらに `Workflow <RESULT> finished (chat hidden)` を INFO 通知で 1 回出す（表示中は通知しない）。API エラーによる ABORT では既存の ERROR 通知もそのまま出る。自動 diff は確認用の表示であり、**決して自動適用しない**。
 
 #### 復帰（`R`）
 
@@ -218,7 +218,7 @@ gA で適用候補を確認できます（自動適用はしません）。 | gA
 
 - `max_steps` の入力の既定値は現在の上限 + 10。空文字・キャンセルは再開しない（復帰状態は保持するので、もう一度 `R` を押せる）。整数かつ実行数より大きい値だけを受け付ける。
 - 再試行する step の見出しには ` (再開)` を付け、実行数は増やさない。
-- 復帰状態は通常のチャット送信を挟んでも保持する。次の `/workflow` の実行開始・`/clear`・チャットを閉じる、で破棄する。新しい `ABORT` が起きたら、その復帰状態で置き換える。
+- 復帰状態は通常のチャット送信を挟んでも保持する。次の `/workflow` の実行開始・`/clear`・`/quit`（セッション破棄）で破棄する（非表示では保持する）。新しい `ABORT` が起きたら、その復帰状態で置き換える。
 - 復帰の実行中は、通常のチャット送信・`/retry`・`/compact`・別の `/workflow` を受け付けない（実行中と同じガード）。
 
 ### コマンド
@@ -250,10 +250,10 @@ gA で適用候補を確認できます（自動適用はしません）。 | gA
 - `M.run_workflow(opts, full_rest)` を追加する。引数の解釈・検証・`@` コンテキストの展開・`workflow.run` の呼び出しを行う。実行中は `state.workflow`（`{ cancelled }`）を持ち、`send()` はこれがあれば送信を拒否する。`stop_job()` は `state.workflow.cancelled = true` にしてからジョブを止める（中断時は `[ERROR]` を表示しない）。実行開始時に `state.resume = nil`（復帰状態の破棄）と `state.workflow_edit_start = nil` を行う。
 - `M.resume_workflow(opts)` を追加する。`state.resume` が無ければ通知だけして何もしない。`R` から呼ぶ。`max_steps` のときだけ `vim.ui.input` を挟み、それ以外は即座に `workflow.run` を `opts` 付きで呼ぶ。
 - `state.hud` / `state.resume` / `state.resume_pending` を追加する。それぞれ HUD スナップショット、復帰材料、`vim.ui.input` の二重起動防止。
-- `update_output_winbar()`：`state.hud` から winbar を組み立て、出力バッファを表示している全ウィンドウに設定する。出力ペインを再表示したときは `BufWinEnter` のバッファローカル autocmd で復元する（augroup は `M.open` で作り、`M.close` で消す）。
+- `update_output_winbar()`：`state.hud` から winbar を組み立て、出力バッファを表示している全ウィンドウに設定する。出力ペインを再表示したときは `BufWinEnter` のバッファローカル autocmd で復元する（augroup は新規セッション作成時に作り、`destroy_session()`（`/quit`）で消す。非表示・復元では保持する）。
 - `collect_candidates()` / `open_diff_queue(blocks)`：適用候補の収集と、`gA` キューの共通化。`apply_all_blocks()` と自動 diff の両方が `open_diff_queue` を使う。
 - `make_workflow_env(opts, run, session_model)`：新規実行と復帰で共通の env（`hud` / `finish` / `candidates` / `now` を含む）。`finish` は `apply_workflow_finish(info)`。
-- `apply_workflow_finish(info)`：HUD を確定し、COMPLETE なら `state.resume = nil`、ABORT なら `state.resume = info.resume`。適用候補が 1 件以上でカレントウィンドウが入力／出力ペインなら `open_diff_queue` を呼び、それ以外は `gA` を案内する通知だけ出す。
+- `apply_workflow_finish(info)`：HUD を確定し、COMPLETE なら `state.resume = nil`、ABORT なら `state.resume = info.resume`。適用候補が 1 件以上で表示中かつカレントウィンドウが入力／出力ペインなら `open_diff_queue` を呼び、それ以外は `gA` を案内する通知だけ出す。非表示中は候補ありなら候補通知のみ、候補なしなら完了通知を INFO で 1 回出す。新しいセッション開始後は古い世代の終了コールバックを無視する。
 - `run_request` の `emit_usage` は、usage 行の表示後に `cb.on_usage(usage)` を呼ぶ（workflow の累積 usage 用。通常チャットの `cb` は `on_usage` を持たないので影響なし）。
 - 出力バッファに `R` のバッファローカルキーマップを追加する（`ai-chat: resume aborted workflow`）。入力バッファには追加しない。
 
@@ -355,7 +355,7 @@ Lua 側のテスト基盤を、この機能に先立って導入する（実装�
 
 - 基盤の動作確認として、既存の純粋関数 `context.extract_token_keys`（`@` トークンの抽出）のテストを先に書く（`test/lua/context_test.lua`）。
 - workflow 実装時に追加したテスト（`test/lua/workflow_test.lua`、`test/lua/diff_test.lua`）：`workflow.render`（テンプレート展開・未知変数の保持）、`workflow.parse_marker`（最後のマーカー行の採用・マーカー無し・マーカー除去後の本文）、`workflow.resolve`（ビルトイン < グローバル < ローカルのマージと出所）、遷移判定（`rules` / `next` / `COMPLETE` / `ABORT` / `max_steps`）、`validate`、`parse_args`、偽の `env` を使った実行ループ（承認・却下ループ・マーカー無し・`max_steps`・エラー・ユーザー中断）、`diff.find_all_blocks` の開始行指定。
-- 実行 UX のテスト：`workflow.format_elapsed` / `format_usage` / `step_chain` / `hud_text` / `summary_lines` / `abort_kind` の純粋関数、偽の `env` での live/final HUD・累積 usage・`resume` の位置と失敗前 vars・`(再開)` 見出し・`max_steps` 復帰。`test/lua/chat_test.lua` で、winbar の live/COMPLETE 表示・入力ペインとの独立・隠れた出力ペインの再表示復元・終了サマリ・自動 diff の開閉（チャットペイン内／外）と `gA` 案内・`R` のバッファローカル性・復帰位置（apiError / userStop / markerMissing / maxSteps）・入力値の検証・通常送信/`/clear`/新規 workflow による保持と破棄・復帰中の送信拒否・usage の累積。
+- 実行 UX のテスト：`workflow.format_elapsed` / `format_usage` / `step_chain` / `hud_text` / `summary_lines` / `abort_kind` の純粋関数、偽の `env` での live/final HUD・累積 usage・`resume` の位置と失敗前 vars・`(再開)` 見出し・`max_steps` 復帰。`test/lua/chat_test.lua` で、winbar の live/COMPLETE 表示・入力ペインとの独立・隠れた出力ペインの再表示復元・終了サマリ・自動 diff の開閉（チャットペイン内／外）と `gA` 案内・`R` のバッファローカル性・復帰位置（apiError / userStop / markerMissing / maxSteps）・入力値の検証・通常送信/`/clear`/`/quit`/新規 workflow による保持と破棄・復帰中の送信拒否・usage の累積・非表示中の完了通知と候補通知（候補なし COMPLETE / ABORT / API エラー / 候補あり）。
 - 対象外：スピナーの見た目と実際の API 通信。ウィンドウ・winbar の状態は headless のテストで確認する。
 - Deno 側は今回変更しないため、テストを追加しない（`deno task test` は従来どおり）。
 
@@ -376,7 +376,7 @@ Lua 側のテスト基盤を、この機能に先立って導入する（実装�
 - **終了は 1 本の経路**：`COMPLETE` / `ABORT` のどちらも同じ `finish` を通し、サマリ・HUD 確定・復帰状態・自動 diff を同じ材料から行う。終了ごとに表示や状態更新が分岐して食い違うことを避ける。
 - **自動 diff は「開くだけ」**：候補があるときは既存の `gA` キューを開く。適用はユーザー確認を経た `gA` / `ga` に任せ、workflow が自動適用することはない。フォーカスがチャットの外にあるときは開かず通知だけにして、ユーザーの作業を中断しない。
 - **復帰位置は ABORT の理由で決める**：失敗した step が分かるもの（API エラー・ユーザー停止・マーカー無し）はその step を再試行し、`max_steps` だけは未実行の次 step から新規 step として再開する（上限を上げる操作なので、同じ step の繰り返しではなく前進させる）。理由が分からない場合は推測せず、失敗した step を再試行する。
-- **復帰状態の寿命**：通常のチャット送信では保持し、次の `/workflow` の実行開始・`/clear`・チャットを閉じるで破棄する。新しい ABORT は古い復帰状態を置き換える。中断待ちの時間は経過時間に含めず、usage は中断までと復帰後を累積する。
+- **復帰状態の寿命**：通常のチャット送信・非表示では保持し、次の `/workflow` の実行開始・`/clear`・`/quit`（セッション破棄）で破棄する。新しい ABORT は古い復帰状態を置き換える。中断待ちの時間は経過時間に含めず、usage は中断までと復帰後を累積する。
 - **`R` は出力バッファ限定**：入力ペインや他バッファのキーマップを奪わない。ABORT のあとだけ働き、実行中・復帰中はガードで何もしない。
 - **ローカル設定は Lua ファイル `<cwd>/.ai-chat/workflows.lua`**。JSON は persona / instruction のような長い複数行の文字列が書きづらいため採用しない。コード実行のリスクは `vim.secure.read()` の trust 確認で担保する（Neovim 0.9 以上で利用可能で、プロジェクトの前提バージョンと同じ）。
 - グローバルとローカルは**同名なら workflow 単位で置き換え**、異名なら共存させる。優先順位はビルトイン < グローバル < ローカル。
