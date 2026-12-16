@@ -1,0 +1,36 @@
+{
+  "permissions": {
+    "allow": []
+  },
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          { "type": "command", "command": "printf '{}'" },
+          { "type": "prompt", "prompt": "not executed" }
+        ]
+      },
+      {
+        "matcher": "never-matches",
+        "hooks": [
+          { "type": "command", "command": "printf '{}'", "timeout": 3 }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          { "type": "command", "command": "printf '{}'" }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          { "type": "command", "command": "printf 'ignored'" }
+        ]
+      }
+    ]
+  }
+}

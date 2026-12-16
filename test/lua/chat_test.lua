@@ -5,6 +5,7 @@ local claude_md = require("ai-chat.claude_md")
 local skills = require("ai-chat.skills")
 local diff = require("ai-chat.diff")
 local stickies = require("ai-chat.stickies")
+local hooks = require("ai-chat.hooks")
 
 -- 既定は「ファイルなし」に固定し、リポジトリ実体の .ai-chat/stickies.yaml を読まない。
 -- 個別のテストは with_stickies で差し替える。
@@ -12,6 +13,16 @@ stickies.default_deps = function()
   return {
     filereadable = function() return 0 end,
     secure_read = function() return nil end,
+  }
+end
+
+-- 既定は「.claude/settings.json なし」に固定し、リポジトリ実体の設定を読まない。
+-- 個別のテストは with_hooks で差し替える。
+hooks.default_deps = function()
+  return {
+    filereadable = function() return 0 end,
+    secure_read = function() return nil end,
+    run = function() error("hooks.run must not be called without settings") end,
   }
 end
 
@@ -217,6 +228,27 @@ local function with_stickies(content, readable, fn)
     return {
       filereadable = function() return readable == false and 0 or 1 end,
       secure_read = function() return content end,
+    }
+  end, fn)
+end
+
+local function hooks_settings(events)
+  return vim.json.encode({ hooks = events })
+end
+
+local function command_hook(name, timeout)
+  local entry = { type = "command", command = name }
+  if timeout ~= nil then entry.timeout = timeout end
+  return entry
+end
+
+-- フック設定の読み込みとコマンド実行を固定内容で差し替える。
+local function with_hooks(content, run_fn, fn)
+  with_stub(hooks, "default_deps", function()
+    return {
+      filereadable = function() return content == nil and 0 or 1 end,
+      secure_read = function() return content end,
+      run = run_fn or function() return { ok = true, stdout = "{}" } end,
     }
   end, fn)
 end
@@ -1274,6 +1306,523 @@ return {
       deliver("A-out")
       assert(calls[2].req.payload.messages[1].content:find("<context @buf>", 1, true))
       deliver("ok\n[APPROVE]")
+    end)
+  end,
+
+  ["normal chat runs UserPromptSubmit before sending and Stop after completion"] = function()
+    local seen = {}
+    local stop_transcript
+    local run = function(spec)
+      local stdin = vim.json.decode(spec.stdin)
+      table.insert(seen, {
+        command = spec.command,
+        stdin = stdin,
+        cwd = spec.cwd,
+        timeout_ms = spec.timeout_ms,
+      })
+      if stdin.prompt then
+        return {
+          ok = true,
+          stdout = vim.json.encode({
+            hookSpecificOutput = { additionalContext = "CTX" },
+          }),
+        }
+      end
+      stop_transcript = vim.fn.readfile(stdin.transcript_path)
+      return { ok = true, stdout = "{}" }
+    end
+    local content = hooks_settings({
+      UserPromptSubmit = {
+        { matcher = "never-matches", hooks = { command_hook("prompt-hook", 2) } },
+      },
+      Stop = {
+        { hooks = { command_hook("stop-hook") } },
+      },
+    })
+    with_hooks(content, run, function()
+      open()
+      send("hello")
+      eq(#seen, 1)
+      eq(seen[1].command, "prompt-hook")
+      eq(seen[1].stdin, { prompt = "hello" })
+      eq(seen[1].timeout_ms, 2000)
+      eq(seen[1].cwd, vim.fn.getcwd())
+      local payload = last_payload()
+      eq(payload.messages, { { role = "user", content = "hello\n\nCTX" } })
+      assert(not payload.system:find("CTX", 1, true), "context must not enter system")
+      assert(out_text():find("[HOOK] UserPromptSubmit: CTX", 1, true), out_text())
+
+      deliver("answer")
+      eq(#seen, 2)
+      eq(seen[2].command, "stop-hook")
+      eq(seen[2].timeout_ms, 10000)
+      eq(seen[2].stdin.stop_hook_active, false)
+      assert(seen[2].stdin.transcript_path)
+      eq(#stop_transcript, 2)
+      local first = vim.json.decode(stop_transcript[1])
+      local second = vim.json.decode(stop_transcript[2])
+      eq(first.type, "user")
+      eq(first.message.content, "hello\n\nCTX")
+      eq(second.type, "assistant")
+      eq(second.message.content, { { type = "text", text = "answer" } })
+      eq(vim.fn.filereadable(seen[2].stdin.transcript_path), 0)
+    end)
+  end,
+
+  ["normal chat runs command hooks in declaration order and skips other types"] = function()
+    local seen = {}
+    local run = function(spec)
+      local stdin = vim.json.decode(spec.stdin)
+      table.insert(seen, spec.command)
+      if stdin.prompt and spec.command == "p2" then
+        return {
+          ok = true,
+          stdout = vim.json.encode({
+            hookSpecificOutput = { additionalContext = "SECOND" },
+          }),
+        }
+      end
+      return { ok = true, stdout = "{}" }
+    end
+    local content = hooks_settings({
+      UserPromptSubmit = {
+        {
+          matcher = ".*",
+          hooks = {
+            { type = "prompt", prompt = "skipped" },
+            command_hook("p1"),
+          },
+        },
+        {
+          matcher = "different-matcher",
+          hooks = { command_hook("p2") },
+        },
+      },
+      Stop = {
+        { hooks = { command_hook("s1") } },
+        { hooks = { command_hook("s2") } },
+      },
+    })
+    with_hooks(content, run, function()
+      open()
+      send("hello")
+      eq(seen, { "p1", "p2" })
+      eq(last_payload().messages, { { role = "user", content = "hello\n\nSECOND" } })
+      deliver("answer")
+      eq(seen, { "p1", "p2", "s1", "s2" })
+    end)
+  end,
+
+  ["UserPromptSubmit without additionalContext keeps the message unchanged"] = function()
+    local content = hooks_settings({
+      UserPromptSubmit = { { hooks = { command_hook("p1") } } },
+    })
+    with_hooks(content, function() return { ok = true, stdout = "{}" } end, function()
+      open()
+      send("hello")
+      eq(last_payload().messages, { { role = "user", content = "hello" } })
+      assert(not out_text():find("[HOOK] UserPromptSubmit:", 1, true), out_text())
+      deliver("answer")
+    end)
+  end,
+
+  ["UserPromptSubmit failure continues later commands and sends the original prompt"] = function()
+    local seen = {}
+    local content = hooks_settings({
+      UserPromptSubmit = {
+        { hooks = { command_hook("f1"), command_hook("f2") } },
+      },
+    })
+    with_hooks(content, function(spec)
+      local stdin = vim.json.decode(spec.stdin)
+      table.insert(seen, spec.command)
+      if stdin.prompt and spec.command == "f1" then
+        return { ok = false, reason = "exit code 2" }
+      end
+      if stdin.prompt then
+        return {
+          ok = true,
+          stdout = vim.json.encode({
+            hookSpecificOutput = { additionalContext = "LATE" },
+          }),
+        }
+      end
+      return { ok = true, stdout = "{}" }
+    end, function()
+      open()
+      send("hello")
+      eq(seen, { "f1", "f2" })
+      eq(last_payload().messages, { { role = "user", content = "hello" } })
+      assert(out_text():find("[ERROR] hook UserPromptSubmit: exit code 2", 1, true), out_text())
+      deliver("answer")
+      assert(out_text():find("answer", 1, true), out_text())
+    end)
+  end,
+
+  ["untrusted settings show an info line and skip hooks"] = function()
+    local run_calls = 0
+    with_stub(hooks, "default_deps", function()
+      return {
+        filereadable = function() return 1 end,
+        secure_read = function() return nil end,
+        run = function()
+          run_calls = run_calls + 1
+          return { ok = true, stdout = "{}" }
+        end,
+      }
+    end, function()
+      open()
+      send("hello")
+      eq(run_calls, 0)
+      assert(out_text():find("[info]", 1, true), out_text())
+      assert(out_text():find(".claude/settings.json", 1, true), out_text())
+      eq(last_payload().messages, { { role = "user", content = "hello" } })
+      deliver("answer")
+      eq(run_calls, 0)
+    end)
+  end,
+
+  ["invalid settings show an error line and skip hooks"] = function()
+    local invalid_contents = {
+      "not json",
+      hooks_settings({ Stop = "not-a-list" }),
+    }
+    for _, content in ipairs(invalid_contents) do
+      local run_calls = 0
+      with_hooks(content, function()
+        run_calls = run_calls + 1
+        return { ok = true, stdout = "{}" }
+      end, function()
+        open()
+        send("hello")
+        eq(run_calls, 0)
+        assert(out_text():find("[ERROR]", 1, true), out_text())
+        assert(out_text():find(".claude/settings.json", 1, true), out_text())
+        eq(last_payload().messages, { { role = "user", content = "hello" } })
+        deliver("answer")
+        eq(run_calls, 0)
+      end)
+    end
+  end,
+
+  ["absent settings show no notice and skip hooks"] = function()
+    with_hooks(nil, function() error("must not run") end, function()
+      open()
+      send("hello")
+      local text = out_text()
+      assert(not text:find("[info]", 1, true), text)
+      assert(not text:find("[ERROR]", 1, true), text)
+      eq(last_payload().messages, { { role = "user", content = "hello" } })
+      deliver("answer")
+    end)
+  end,
+
+  ["settings.json is re-read on every send"] = function()
+    local content = hooks_settings({})
+    local reads = 0
+    local runs = {}
+    with_stub(hooks, "default_deps", function()
+      return {
+        filereadable = function()
+          reads = reads + 1
+          return 1
+        end,
+        secure_read = function() return content end,
+        run = function(spec)
+          local stdin = vim.json.decode(spec.stdin)
+          if stdin.prompt then table.insert(runs, spec.command) end
+          return { ok = true, stdout = "{}" }
+        end,
+      }
+    end, function()
+      open()
+      send("first")
+      eq(reads, 1)
+      eq(runs, {})
+      deliver("a1")
+
+      content = hooks_settings({
+        UserPromptSubmit = { { hooks = { command_hook("after-change") } } },
+      })
+      send("second")
+      eq(reads, 2)
+      eq(runs, { "after-change" })
+      deliver("a2")
+    end)
+  end,
+
+  ["Stop block resends once and ignores a second block"] = function()
+    local run_calls = {}
+    local stop_inputs = {}
+    local stop_transcripts = {}
+    local stop_count = 0
+    local replies = {
+      { decision = "block", reason = "fix it" },
+      { decision = "block", reason = "still bad" },
+    }
+    local run = function(spec)
+      local stdin = vim.json.decode(spec.stdin)
+      if stdin.prompt then
+        table.insert(run_calls, spec.command)
+        return { ok = true, stdout = "{}" }
+      end
+      table.insert(run_calls, spec.command)
+      stop_count = stop_count + 1
+      table.insert(stop_inputs, stdin)
+      table.insert(stop_transcripts, vim.fn.readfile(stdin.transcript_path))
+      return { ok = true, stdout = vim.json.encode(replies[stop_count] or {}) }
+    end
+    local content = hooks_settings({
+      UserPromptSubmit = { { hooks = { command_hook("p1") } } },
+      Stop = { { hooks = { command_hook("s1") } } },
+    })
+    with_hooks(content, run, function()
+      open()
+      send("hello")
+      eq(#calls, 1)
+      deliver("first answer")
+      -- block で 1 回だけ再送される
+      eq(#calls, 2)
+      eq(run_calls, { "p1", "s1" })
+      eq(stop_inputs[1].stop_hook_active, false)
+      local text = out_text()
+      assert(text:find("first answer", 1, true), text)
+      assert(text:find("[HOOK] Stop: fix it, retrying", 1, true), text)
+      eq(last_payload().messages, {
+        { role = "user", content = "hello" },
+        { role = "assistant", content = "first answer" },
+        { role = "user", content = "fix it" },
+      })
+      eq(#stop_transcripts[1], 2)
+
+      deliver("second answer")
+      eq(#calls, 2)
+      -- 再送で UserPromptSubmit は再実行せず、Stop だけが stop_hook_active=true で再実行される
+      eq(run_calls, { "p1", "s1", "s1" })
+      eq(stop_inputs[2].stop_hook_active, true)
+      eq(#stop_transcripts[2], 4)
+      local second_user = vim.json.decode(stop_transcripts[2][3])
+      local second_assistant = vim.json.decode(stop_transcripts[2][4])
+      eq(second_user.message.content, "fix it")
+      eq(second_assistant.message.content, { { type = "text", text = "second answer" } })
+      text = out_text()
+      assert(text:find("second answer", 1, true), text)
+      local _, marker_count = text:gsub("%[HOOK%] Stop:", "")
+      eq(marker_count, 1)
+    end)
+  end,
+
+  ["Stop resend failure removes the appended reason from history"] = function()
+    local run = function(spec)
+      local stdin = vim.json.decode(spec.stdin)
+      if stdin.prompt then return { ok = true, stdout = "{}" } end
+      return { ok = true, stdout = vim.json.encode({ decision = "block", reason = "fix it" }) }
+    end
+    local content = hooks_settings({
+      UserPromptSubmit = { { hooks = { command_hook("p1") } } },
+      Stop = { { hooks = { command_hook("s1") } } },
+    })
+    with_hooks(content, run, function()
+      open()
+      send("hello")
+      deliver("first answer")
+      eq(#calls, 2)
+      local rec = pending
+      pending = nil
+      rec.req.on_error("boom")
+      rec.req.on_exit(1)
+      flush()
+      -- 再送が失敗しても user が連続しない
+      send("next")
+      eq(last_payload().messages, {
+        { role = "user", content = "hello" },
+        { role = "assistant", content = "first answer" },
+        { role = "user", content = "next" },
+      })
+    end)
+  end,
+
+  ["Stop allow completes without resending or showing a marker"] = function()
+    local stop_calls = 0
+    local content = hooks_settings({
+      Stop = { { hooks = { command_hook("s1") } } },
+    })
+    with_hooks(content, function(spec)
+      local stdin = vim.json.decode(spec.stdin)
+      if stdin.prompt then return { ok = true, stdout = "{}" } end
+      stop_calls = stop_calls + 1
+      return { ok = true, stdout = "{}" }
+    end, function()
+      open()
+      send("hello")
+      deliver("answer")
+      eq(stop_calls, 1)
+      eq(#calls, 1)
+      local text = out_text()
+      assert(text:find("answer", 1, true), text)
+      assert(not text:find("[HOOK] Stop:", 1, true), text)
+    end)
+  end,
+
+  ["Stop failure shows an error and completes without blocking"] = function()
+    local content = hooks_settings({
+      Stop = { { hooks = { command_hook("s1") } } },
+    })
+    with_hooks(content, function(spec)
+      local stdin = vim.json.decode(spec.stdin)
+      if stdin.prompt then return { ok = true, stdout = "{}" } end
+      return { ok = false, reason = "exit code 1" }
+    end, function()
+      open()
+      send("hello")
+      deliver("answer")
+      eq(#calls, 1)
+      local text = out_text()
+      assert(text:find("[ERROR] hook Stop: exit code 1", 1, true), text)
+      assert(text:find("answer", 1, true), text)
+    end)
+  end,
+
+  ["Stop does not run when the response is interrupted"] = function()
+    local run_calls = 0
+    local content = hooks_settings({
+      Stop = { { hooks = { command_hook("s1") } } },
+    })
+    with_hooks(content, function()
+      run_calls = run_calls + 1
+      return { ok = true, stdout = "{}" }
+    end, function()
+      open()
+      send("hello")
+      local rec = pending
+      pending = nil
+      chat.stop_job()
+      rec.req.on_exit(1)
+      flush()
+      eq(run_calls, 0)
+    end)
+  end,
+
+  ["Stop does not run when the response ends with an error"] = function()
+    local run_calls = 0
+    local content = hooks_settings({
+      Stop = { { hooks = { command_hook("s1") } } },
+    })
+    with_hooks(content, function()
+      run_calls = run_calls + 1
+      return { ok = true, stdout = "{}" }
+    end, function()
+      open()
+      send("hello")
+      local rec = pending
+      pending = nil
+      local orig = vim.notify
+      vim.notify = function() end
+      rec.req.on_error("boom")
+      flush()
+      vim.notify = orig
+      eq(run_calls, 0)
+    end)
+  end,
+
+  ["/retry does not load or execute hooks"] = function()
+    open()
+    send("hello")
+    deliver("a1")
+    local loads, runs = 0, 0
+    local content = hooks_settings({
+      UserPromptSubmit = { { hooks = { command_hook("p1") } } },
+      Stop = { { hooks = { command_hook("s1") } } },
+    })
+    with_stub(hooks, "default_deps", function()
+      return {
+        filereadable = function()
+          loads = loads + 1
+          return 1
+        end,
+        secure_read = function() return content end,
+        run = function()
+          runs = runs + 1
+          return { ok = true, stdout = "{}" }
+        end,
+      }
+    end, function()
+      send("/retry")
+      eq(#calls, 2)
+      eq(loads, 0)
+      eq(runs, 0)
+      deliver("retry answer")
+      eq(loads, 0)
+      eq(runs, 0)
+
+      send("/retry edited")
+      eq(#calls, 3)
+      eq(loads, 0)
+      eq(runs, 0)
+      deliver("edited answer")
+      eq(runs, 0)
+    end)
+  end,
+
+  ["/workflow steps do not load or execute hooks"] = function()
+    local loads, runs = 0, 0
+    local content = hooks_settings({
+      UserPromptSubmit = { { hooks = { command_hook("p1") } } },
+      Stop = { { hooks = { command_hook("s1") } } },
+    })
+    with_stub(hooks, "default_deps", function()
+      return {
+        filereadable = function()
+          loads = loads + 1
+          return 1
+        end,
+        secure_read = function() return content end,
+        run = function()
+          runs = runs + 1
+          return { ok = true, stdout = "{}" }
+        end,
+      }
+    end, function()
+      open()
+      chat.run_workflow(workflow_opts({ r = W_RULES }), "r go")
+      eq(#calls, 1)
+      eq(loads, 0)
+      eq(runs, 0)
+      deliver("ok\n[APPROVE]")
+      eq(loads, 0)
+      eq(runs, 0)
+    end)
+  end,
+
+  ["/compact does not load or execute hooks"] = function()
+    open()
+    send("hello")
+    deliver("a1")
+    local loads, runs = 0, 0
+    local content = hooks_settings({
+      UserPromptSubmit = { { hooks = { command_hook("p1") } } },
+      Stop = { { hooks = { command_hook("s1") } } },
+    })
+    with_stub(hooks, "default_deps", function()
+      return {
+        filereadable = function()
+          loads = loads + 1
+          return 1
+        end,
+        secure_read = function() return content end,
+        run = function()
+          runs = runs + 1
+          return { ok = true, stdout = "{}" }
+        end,
+      }
+    end, function()
+      send("/compact")
+      eq(#calls, 2)
+      eq(loads, 0)
+      eq(runs, 0)
+      deliver("SUMMARY")
+      eq(loads, 0)
+      eq(runs, 0)
     end)
   end,
 }

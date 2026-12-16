@@ -8,7 +8,7 @@
 - [UI 仕様](#ui-仕様) / [キーマップ](#キーマップ) / [セットアップ](#セットアップ)
 - [コンテキスト仕様](#コンテキスト仕様) / [スティッキーコンテキスト](#スティッキーコンテキスト)
 - [スラッシュコマンド](#スラッシュコマンド)（`/retry` / `/compact` / `/model` / `/skills` / `/workflow` を含む）
-- [スキル](#スキル) / [ワークフロー](#ワークフロー) / [差分適用仕様](#差分適用仕様)
+- [スキル](#スキル) / [ワークフロー](#ワークフロー) / [フック](#フック通常チャット限定) / [差分適用仕様](#差分適用仕様)
 - [system プロンプト](#system-プロンプト) / [プロバイダー切り替え](#プロバイダー切り替え) / [Deno スクリプト仕様](#deno-スクリプト仕様)
 - [機能別仕様の索引](#機能別仕様の索引) / [未対応（スコープ外）](#未対応スコープ外)
 
@@ -63,6 +63,7 @@ lua/
     diff.lua           # 差分適用ロジック
     context.lua        # コンテキスト収集
     job.lua            # Deno プロセス管理
+    hooks.lua          # .claude/settings.json のフック実行（UserPromptSubmit / Stop）
     skills.lua         # スキルの探索・索引・本文読み込み
     workflow.lua       # /workflow の実行
 deno/
@@ -403,6 +404,19 @@ Claude Code のスキル（`SKILL.md`）を、明示指定（`@skill:<name>`）�
 - `R`（出力ペイン）は ABORT のあとだけ有効。保持した状態（展開済みタスク・step 位置・各変数・上限）から再開し、`@` の再展開・`@cmd` の再実行・定義の再読込はしない。`max_steps` 超過のときは新しい上限を `vim.ui.input`（既定: 現在の上限 + 10）で聞いて、次の未実行 step から再開する。それ以外は失敗した step を同じ実行数で再試行する（見出しに ` (再開)`）。再開状態は `/clear`・新規 `/workflow`・チャットを閉じるときに破棄する。
 - 詳細は [workflow-spec.md](workflow-spec.md)。
 
+## フック（通常チャット限定）
+
+プロジェクトの `<cwd>/.claude/settings.json` に宣言された Claude Code 形式の `UserPromptSubmit` / `Stop` コマンドフックを、通常チャットの送信と正常完了時に実行する。コマンドは Lua 側で同期実行し、外部プラグイン依存は追加しない。
+
+- 対象は通常チャットだけ。`/retry`（引数あり・なし）・`/workflow` の step・`/compact` では設定を読まず、通知もフック実行もしない。
+- 読むのは `<cwd>/.claude/settings.json` の `hooks.UserPromptSubmit` / `hooks.Stop` だけ。公式のネスト形式（イベント配列 → `hooks` 配列 → 要素）で、`matcher` は評価せず、`type` が `"command"` のものだけを宣言順にすべて実行する。`timeout` は数値の秒数（数値でなければ 10 秒）。`setup()` にフック用の設定項目は追加しない。
+- 設定は送信のたびに読み直し、読む前に既定スティッキーと同じ trust 確認（`filereadable` → `vim.secure.read`）を行う。ファイル不在は通知なし、trust 拒否は `[info] .claude/settings.json: not trusted (run :trust in the file to enable)`、不正 JSON / 形式違反は `[ERROR] .claude/settings.json: invalid hooks configuration` を出力ペインに出し、どれもフックを実行せずに送信・応答を継続する。
+- コマンドは `sh -c`、cwd = プロジェクトルート、環境変数 `CLAUDE_PROJECT_DIR` = プロジェクトルートで実行する。`UserPromptSubmit` の stdin は `{"prompt": ...}`、`Stop` の stdin は `{"transcript_path": ..., "stop_hook_active": ...}`（現在の履歴から生成した一時 jsonl を渡し、実行後に削除）。
+- `UserPromptSubmit` の `hookSpecificOutput.additionalContext` は user メッセージ本文の末尾に空行区切りで追記して履歴に保存し、system には入れない。出力ペインに `[HOOK] UserPromptSubmit: <context>` を表示する。追加コンテキストが無い正常応答では本文を変えず表示もしない。
+- `Stop` は応答が正常に完了したときだけ実行する（中断・エラー終了では実行しない）。`decision: "block"` のときは 1 応答につき 1 回だけ、最初の応答を保持したまま `[HOOK] Stop: <reason>, retrying` を表示し、`reason` を user メッセージとして履歴に追加して再送する。再送後の `Stop` には `stop_hook_active: true` を渡し、2 回目の block では再送しない。
+- コマンドの失敗（非 0 終了・stdin 書き込み失敗・タイムアウト・不正 JSON 出力）は `[ERROR] hook <Event>: <理由>` を表示し、追加コンテキストなし / block なしとして送信・応答を継続する。複数コマンドは 1 件失敗しても後続をすべて実行し、失敗が優先される（`Stop` は失敗が無ければ最初の block の reason、無ければ allow）。
+- 詳細は [hooks-spec.md](hooks-spec.md)。
+
 ---
 
 ## 差分適用仕様
@@ -488,6 +502,8 @@ SEARCH 文字列が対象（バッファまたはファイル）内に見つか�
 | 7 | notice（AI が `@cmd` / `@tree` / `@grep:` の実行・展開をユーザーへ依頼しない旨） | × | ○ |
 
 `/compact` の要約生成だけは、この構成を使わず専用の `COMPACT_SYSTEM` を system にする（CLAUDE.md・persona・スキル索引・`/system` を混ぜない）。
+
+通常チャットの `UserPromptSubmit` フックの追加コンテキストは system ではなく user メッセージ本文の末尾に入る（[フック](#フック通常チャット限定)）。
 
 ### 組み込み指示（`BASE_SYSTEM`）
 
@@ -580,6 +596,7 @@ stderr にエラーメッセージを書き出し、非ゼロで終了する。L
 | 入力補完 | [input-completion-spec.md](input-completion-spec.md) |
 | `@skill:` / `/skills` | [skills-spec.md](skills-spec.md) |
 | プロジェクト既定スティッキー | [default-stickies-spec.md](default-stickies-spec.md) |
+| フック（`UserPromptSubmit` / `Stop`） | [hooks-spec.md](hooks-spec.md) |
 
 ---
 
