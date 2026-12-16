@@ -57,8 +57,8 @@
 ### コマンド実行
 
 - Lua 側で `sh -c <command>` を同期実行する。cwd はプロジェクトルート（`vim.fn.getcwd()`）、環境変数 `CLAUDE_PROJECT_DIR` にもプロジェクトルートを設定する。
-- 引数は `jobstart()`、stdin は `chansend()` で書き込んで閉じ、`jobwait()` でタイムアウトまで待つ。非 0 終了・stdin への書き込み失敗・タイムアウト・標準出力が不正な JSON の場合はフックの失敗とする。stderr は失敗判定に使わない。
-- 標準出力は JSON としてデコードする。`{}` や対象フィールドを含まない JSON（対象フィールドの型が違う場合や、デコード結果がオブジェクトでない場合を含む）は正常な応答として扱う。空・空白のみ・デコードできない出力は不正な JSON 出力の失敗とする。
+- 引数は `jobstart()`、stdin は `chansend()` で書き込んで閉じ、`jobwait()` でタイムアウトまで待つ。非 0 終了・stdin への書き込み失敗・タイムアウト・標準出力が空でなく不正な JSON の場合はフックの失敗とする。stderr は失敗判定に使わない。
+- 標準出力は JSON としてデコードする。`{}` や対象フィールドを含まない JSON（対象フィールドの型が違う場合や、デコード結果がオブジェクトでない場合を含む）は正常な応答として扱う。終了コード 0 で空・空白のみの出力は「何もしない」正常な応答として扱う（追加コンテキストなし・allow）。空でないがデコードできない出力は不正な JSON 出力の失敗とする。
 - 1 件のコマンドが失敗しても、後続のコマンドは宣言順にすべて実行する。複数失敗した場合は最初の失敗理由を採用する。
 
 #### `UserPromptSubmit`
@@ -112,8 +112,8 @@
 - 複数の `UserPromptSubmit` コマンドの `additionalContext` は宣言順に `"\n\n"` で連結する。1 件でも失敗があれば失敗を基準結果とし、追加コンテキストなし・`[ERROR]` 表示で送信を継続する。
 - 複数の `Stop` コマンドは全件実行してから集約する。失敗が 1 件でもあれば失敗を基準結果とし（block 扱いしない）、失敗がなければ最初に block を返したコマンドの `reason` を採用し、無ければ allow とする。
 - コマンドが失敗しても後続コマンドは止めない（「記載順にすべて実行する」と「失敗時も継続」に合わせる）。採用する理由は宣言順で最初の失敗。
-- 標準出力は空・空白のみ・デコード不能を不正な JSON 出力の失敗とし、デコード成功で対象フィールドを持たないものは正常とする。
-- `timeout` は数値のときだけ秒として扱い、`math.max(0, math.floor(秒 * 1000))` ミリ秒。それ以外は 10 秒（10000 ms）。
+- 標準出力が空・空白のみなら正常（何もしない）、デコード成功で対象フィールドを持たないものも正常とする。空でないデコード不能の出力だけを不正な JSON 出力の失敗とする。
+- `timeout` は数値のときだけ秒として扱い、`math.max(1, math.floor(秒 * 1000))` ミリ秒。正の有限数以外（0・負数・NaN・inf・数値以外）は 10 秒（10000 ms）。
 - 表示文言は、trust `[info] .claude/settings.json: not trusted (run :trust in the file to enable)`、形式不正 `[ERROR] .claude/settings.json: invalid hooks configuration`、失敗 `[ERROR] hook <Event>: <理由>`（理由は `timeout` / `exit code N` / `stdin write failed` / `invalid JSON output` / `failed to start` / `failed to write transcript`）、追加 `[HOOK] UserPromptSubmit: <context>`、Stop block `[HOOK] Stop: <reason>, retrying`。
 - `Stop` の理由が空文字のときも `[HOOK] Stop: , retrying` と表示し、空の user メッセージを追加して再送する。
 - `Stop` の一時 jsonl は `Stop` イベント 1 回の所有とし、成功・失敗・タイムアウト・起動失敗・書き込み失敗の全経路で削除する。

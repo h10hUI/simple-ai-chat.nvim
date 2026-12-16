@@ -416,8 +416,8 @@ Normal chat executes Claude Code command hooks declared in the project's
   current history, deleted afterward). A `decision: "block"` response is
   retried once: the first reply stays, `reason` is added as a user message, and
   the resent `Stop` receives `stop_hook_active: true`; a second block is ignored.
-- Hook failures (non-zero exit, stdin write failure, timeout, invalid JSON
-  output) print `[ERROR] hook <Event>: <reason>` and never stop the send or reply.
+- Hook failures (non-zero exit, stdin write failure, timeout, non-empty invalid JSON
+  output; empty output is a normal no-op) print `[ERROR] hook <Event>: <reason>` and never stop the send or reply.
 - `/retry`, `/workflow` steps, and `/compact` never run hooks.
 
 See [hooks-spec.md](.claude/docs/hooks-spec.md).

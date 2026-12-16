@@ -152,10 +152,14 @@ local function to_timeout_ms(seconds)
   return math.max(1, math.floor(seconds * 1000))
 end
 
--- コマンドの stdout をデコードする。空・空白のみ・不正な JSON は失敗。
+-- コマンドの stdout をデコードする。空・空白のみは「何もしない」正常応答（nil, nil）、
+-- 空でない不正な JSON は失敗。
 local function decode_json_output(stdout)
-  if type(stdout) ~= "string" or stdout:match("^%s*$") then
+  if type(stdout) ~= "string" then
     return nil, "invalid JSON output"
+  end
+  if stdout:match("^%s*$") then
+    return nil, nil
   end
   local ok, decoded = pcall(vim.json.decode, stdout)
   if not ok then

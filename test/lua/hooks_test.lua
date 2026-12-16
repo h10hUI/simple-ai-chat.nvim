@@ -208,6 +208,16 @@ return {
     eq(seen, { 10000, 10000 })
   end,
 
+  ["empty or whitespace stdout is a normal no-op for both events"] = function()
+    for _, out in ipairs({ "", "  \n" }) do
+      local deps = { run = function() return { ok = true, stdout = out } end }
+      eq(hooks.run_prompt({ { command = "c", timeout = 10 } }, "p", "/p", deps), { status = "ok" })
+      eq(hooks.run_stop({ { command = "s", timeout = 10 } }, {
+        { role = "user", content = "U" },
+      }, false, "/p", deps), { status = "ok", decision = "allow" })
+    end
+  end,
+
   ["run_prompt runs commands in order and joins additionalContext"] = function()
     local seen = {}
     local deps = {
@@ -285,7 +295,6 @@ return {
       { res = { ok = false, reason = "stdin write failed" }, reason = "stdin write failed" },
       { res = { ok = false, reason = "timeout" }, reason = "timeout" },
       { res = { ok = true, stdout = "not json" }, reason = "invalid JSON output" },
-      { res = { ok = true, stdout = "" }, reason = "invalid JSON output" },
     }
     for _, case in ipairs(cases) do
       local result = hooks.run_prompt({ { command = "c", timeout = 10 } }, "p", "/p", {
