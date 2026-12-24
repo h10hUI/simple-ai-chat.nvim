@@ -387,6 +387,8 @@ local function create_input_window(opts)
   vim.cmd("rightbelow split")
   state.input_win = vim.api.nvim_get_current_win()
   vim.api.nvim_win_set_height(state.input_win, opts.window.input_height)
+  -- 他のウィンドウの開閉や `<C-w>=` による自動調整で、設定した高さが変わらないようにする。
+  vim.wo[state.input_win].winfixheight = true
   vim.wo[state.input_win].number = false
   vim.wo[state.input_win].relativenumber = false
   vim.wo[state.input_win].signcolumn = "no"
