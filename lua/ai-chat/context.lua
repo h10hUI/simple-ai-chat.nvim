@@ -270,23 +270,16 @@ local function close_timer(timer)
   end
 end
 
--- argv を非同期で実行する。終了・タイムアウトのどちらかで on_finish(code, timed_out) を
--- 1 回だけ呼び、以降の出力は捨てる。戻り値の stop(code) は、その場で停止して完了させる。
--- code を渡さなければ on_finish を呼ばずに止める。起動できなければ nil を返す。
+-- argv を非同期で実行し、プロセスが終了したら on_finish(code, timed_out) を 1 回だけ呼ぶ。
+-- stop() は出力を捨てて停止させ、終了を待ってから on_finish(-1, false) を呼ぶ。
+-- cancel() は on_finish を呼ばずに停止させる。起動できなければ nil を返す。
 local function run_process(argv, opts)
-  local finished = false
+  local stopped, timed_out, cancelled = false, false, false
   local job_id, timer
-
-  local function finish(code, timed_out)
-    if finished then return end
-    finished = true
-    if timer then close_timer(timer) end
-    if code then opts.on_finish(code, timed_out) end
-  end
 
   local function forward(callback)
     return function(_, data)
-      if not finished and data then callback(data) end
+      if not stopped and data then callback(data) end
     end
   end
 
@@ -294,18 +287,31 @@ local function run_process(argv, opts)
     cwd = opts.cwd,
     on_stdout = forward(opts.on_stdout),
     on_stderr = forward(opts.on_stderr or function() end),
-    on_exit = function(_, code) finish(code, false) end,
+    on_exit = function(_, code)
+      close_timer(timer)
+      if not cancelled then opts.on_finish(stopped and -1 or code, timed_out) end
+    end,
   })
   if not ok or id <= 0 then return nil end
   job_id = id
 
-  local function stop(code, timed_out)
-    if finished then return end
+  local function stop()
+    if stopped then return end
+    stopped = true
     pcall(vim.fn.jobstop, job_id)
-    finish(code, timed_out)
   end
-  timer = vim.defer_fn(function() stop(-1, true) end, opts.timeout_ms)
-  return { stop = stop }
+  timer = vim.defer_fn(function()
+    if stopped then return end
+    timed_out = true
+    stop()
+  end, opts.timeout_ms)
+  return {
+    stop = stop,
+    cancel = function()
+      cancelled = true
+      stop()
+    end,
+  }
 end
 
 -- 以下の await_* はコルーチン内で呼ぶ。中断関数を yield し、完了時に resume で再開される。
@@ -344,6 +350,23 @@ local function await_tick()
   end)
 end
 
+-- ディレクトリの内容を別スレッドで読み、{ name, type } をファイル名順に返す。読めなければ空。
+local function await_scandir(path)
+  local uv = vim.uv or vim.loop
+  local handle = coroutine.yield(function(resume)
+    local req = uv.fs_scandir(path, vim.schedule_wrap(function(_, result) resume(result) end))
+    return function() if req then req:cancel() end end
+  end)
+  local entries = {}
+  while handle do
+    local name, kind = uv.fs_scandir_next(handle)
+    if not name then break end
+    table.insert(entries, { name = name, kind = kind })
+  end
+  table.sort(entries, function(a, b) return a.name < b.name end)
+  return entries
+end
+
 -- 先頭 max バイトまでを保持する収集器。超えたかどうかを呼び出し側が判定できるよう 1 バイト余分に持つ。
 local function byte_collector(max)
   local chunks, size = {}, 0
@@ -375,7 +398,7 @@ local function context_cmd(command, cwd)
 
   local code, timed_out = coroutine.yield(function(resume)
     on_finish = resume
-    return process.stop
+    return process.cancel
   end)
   local notes = {}
   if timed_out then
@@ -479,7 +502,7 @@ local function default_run(argv, timeout_ms, limit, cwd)
   local function stop_collection()
     truncated = true
     partial = nil
-    process.stop(-1, false)
+    process.stop()
   end
 
   local function push_line(line)
@@ -544,7 +567,7 @@ local function default_run(argv, timeout_ms, limit, cwd)
 
   local code, timed_out = coroutine.yield(function(resume)
     on_finish = resume
-    return process.stop
+    return process.cancel
   end)
   if not truncated and partial ~= nil and partial ~= "" then
     table.insert(lines, partial)
@@ -596,15 +619,13 @@ local function walk_files(dir, deadline, deps)
   local slice_start = nil
 
   local function absolute(path)
-    if path:sub(1, 1) == "/" then return path end
+    if path:match("^[/\\]") or path:match("^%a:[/\\]") then return path end
     return deps.cwd .. "/" .. path
   end
 
   local function walk(path)
-    local ok, names = pcall(vim.fn.readdir, absolute(path))
-    if not ok then return end
-    table.sort(names)
-    for _, name in ipairs(names) do
+    for _, entry in ipairs(await_scandir(absolute(path))) do
+      local name = entry.name
       local now = deps.now_ms()
       if now > deadline then
         timed_out = true
@@ -617,7 +638,12 @@ local function walk_files(dir, deadline, deps)
       end
       if not excluded_path(name) then
         local child = path .. "/" .. name
-        if vim.fn.isdirectory(absolute(child)) == 1 then
+        local is_dir = entry.kind == "directory"
+        -- シンボリックリンクと、種類を返さないファイルシステムは個別に調べる。
+        if entry.kind == "link" or entry.kind == "unknown" or not entry.kind then
+          is_dir = vim.fn.isdirectory(absolute(child)) == 1
+        end
+        if is_dir then
           walk(child)
           if timed_out then return end
         else

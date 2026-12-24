@@ -49,9 +49,9 @@ local COMPACT_SYSTEM = [[
 
 -- BASE_SYSTEM + CLAUDE.md + 要約 + スキル一覧 + persona + /system + notice の順に連結する。
 -- 要約とスキル一覧は通常チャットだけが渡す（workflow は渡さない）。persona / notice は workflow 用。
-local function build_system(user_system, persona, notice, summary, skill_index)
+local function build_system(cwd, user_system, persona, notice, summary, skill_index)
   local parts = { BASE_SYSTEM }
-  local claude_md = claude_md_loader.read(vim.fn.getcwd())
+  local claude_md = claude_md_loader.read(cwd)
   if claude_md and claude_md ~= "" then
     table.insert(parts, claude_md)
   end
@@ -612,6 +612,8 @@ local function expand_context(opts, prompt, on_done)
         state.expansion = nil
         spinner_stop()
       end
+      -- 展開中にバッファが消されたら、破棄されたセッションとして送信しない。
+      if not has_session() then return end
       on_done(content, display_blocks)
     end)
   if not finished then
@@ -628,6 +630,10 @@ end
 local function run_request(opts, req, cb)
   local gen = session_generation
   local prefix = req.label_prefix or ""
+  local job_id
+  local function release_job()
+    if state.job_id == job_id then state.job_id = nil end
+  end
   spinner_start(prefix .. "応答待ち...")
   state.assistant_acc = ""
 
@@ -676,7 +682,9 @@ local function run_request(opts, req, cb)
         append_lines(state.output_buf, { "", "" })
         scroll_to_bottom(state.output_win, state.output_buf)
       end
-      state.job_id = nil
+      -- on_complete（Stop フックの再送など）がある場合は、その判断が済む on_exit まで
+      -- 実行中として扱い、間に別の送信が割り込まないようにする。
+      if not cb.on_complete then release_job() end
       state.assistant_acc = nil
       done_completed = true
       if pending_usage then
@@ -699,7 +707,7 @@ local function run_request(opts, req, cb)
         end
         vim.notify(msg, vim.log.levels.ERROR, { title = "ai-chat" })
       end
-      state.job_id = nil
+      release_job()
       state.assistant_acc = nil
       if cb.on_error then cb.on_error(msg) end
     end)
@@ -719,13 +727,14 @@ local function run_request(opts, req, cb)
   local function on_exit(code)
     vim.schedule(function()
       if gen ~= session_generation then return end
+      release_job()
       if code == 0 and done_completed and cb.on_complete then
         cb.on_complete(final_text)
       end
     end)
   end
 
-  state.job_id = job.start({
+  job_id = job.start({
     deno_script = opts.deno_script,
     provider = job.resolve_provider(opts.providers, req.model),
     payload = {
@@ -740,13 +749,15 @@ local function run_request(opts, req, cb)
     on_usage = on_usage,
     on_exit = on_exit,
   })
+  state.job_id = job_id
 end
 
 -- 通常チャット（と /retry）の system。展開中に cwd が変わっても影響しないよう、展開の前に組み立てる。
 local function build_chat_system()
-  local ok, index = pcall(skills.prompt_index, vim.fn.getcwd())
+  local cwd = vim.fn.getcwd()
+  local ok, index = pcall(skills.prompt_index, cwd)
   if not ok then index = nil end
-  return build_system(state.system, nil, nil, state.summary, index)
+  return build_system(cwd, state.system, nil, nil, state.summary, index)
 end
 
 -- 通常チャット要求を送信し、応答を state.messages に積む。
@@ -869,7 +880,7 @@ local function make_workflow_env(opts, run, session_model)
       if gen ~= session_generation or state.workflow ~= run then return end
       run_request(opts, {
         model = step.model or session_model,
-        system = build_system(state.system, step.persona, workflow.NOTICE),
+        system = build_system(run.cwd, state.system, step.persona, workflow.NOTICE),
         messages = { { role = "user", content = user_text } },
         label_prefix = step.name .. ": ",
       }, cb)
@@ -898,6 +909,7 @@ local function make_workflow_env(opts, run, session_model)
     end,
     finish = function(info)
       if gen ~= session_generation then return end
+      if info.resume then info.resume.cwd = run.cwd end
       apply_workflow_finish(info)
     end,
     candidates = function()
@@ -929,7 +941,6 @@ function M.send(opts)
 
   table.insert(state.prompt_history, prompt)
   state.history_index = nil
-  state.workflow_edit_start = nil
 
   local cwd = vim.fn.getcwd()
   local hook_deps = hooks.default_deps()
@@ -963,6 +974,7 @@ function M.send(opts)
       output_append(display_lines)
     end
 
+    state.workflow_edit_start = nil
     state.last_prompt = prompt
     table.insert(state.messages, { role = "user", content = user_content })
 
@@ -1006,7 +1018,6 @@ function M.retry(opts, full_rest)
   local system = build_chat_system()
 
   state.history_index = nil
-  state.workflow_edit_start = nil
 
   -- 古い assistant 応答を履歴から取り除く（置換のため残さない）。
   local function drop_reply()
@@ -1018,6 +1029,7 @@ function M.retry(opts, full_rest)
   if not edited then
     -- 保存済みの user content をそのまま再送する。@cmd の再実行や @ の再展開はしない。
     drop_reply()
+    state.workflow_edit_start = nil
     output_append(user_lines(state.last_prompt or "(previous request)", " (retry)"))
     output_append(result_lines({}, model))
     request_chat(opts, model, system)
@@ -1033,6 +1045,7 @@ function M.retry(opts, full_rest)
     if #state.messages > 0 and state.messages[#state.messages].role == "user" then
       table.remove(state.messages)
     end
+    state.workflow_edit_start = nil
     state.last_prompt = text
     table.insert(state.messages, { role = "user", content = user_content })
     output_append(result_lines(display_blocks, model))
@@ -1117,12 +1130,14 @@ function M.run_workflow(opts, full_rest)
   end
 
   local session_model = current_model(opts)
+  -- 展開中に cwd が変わっても、タスクと同じプロジェクトの CLAUDE.md を全 step で使う。
+  local cwd = vim.fn.getcwd()
   output_append(user_lines(task))
   -- @ コンテキスト（@cmd / @tree / @grep を含む）とスティッキーは開始時に 1 回だけ展開する
   expand_context(opts, task, function(task_content, display_blocks)
     output_append(result_lines(display_blocks))
 
-    local run = { cancelled = false }
+    local run = { cancelled = false, cwd = cwd }
     -- 新規実行は前回の復帰待ち状態を破棄する（解決・検証・展開で終わった場合は破棄しない）。
     state.resume = nil
     state.workflow = run
@@ -1144,7 +1159,7 @@ function M.resume_workflow(opts)
   local function start(max_steps)
     if state.resume ~= resume or is_busy() then return end
     state.resume = nil
-    local run = { cancelled = false }
+    local run = { cancelled = false, cwd = resume.cwd }
     state.workflow = run
     local hud = state.hud
     workflow.run(resume.def, resume.name, resume.task, make_workflow_env(opts, run, current_model(opts)), {

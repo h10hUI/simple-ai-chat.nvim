@@ -2780,4 +2780,76 @@ return {
     assert(last_payload().messages[1].content:find("B A-out", 1, true), "wrong step")
     deliver("ok\n[APPROVE]")
   end,
+
+  ["expanding: a buffer wiped meanwhile drops the request"] = function()
+    open()
+    send("@cmd:`sleep 0.1` go")
+    vim.api.nvim_buf_delete(input_buf(), { force = true })
+    vim.wait(300)
+    eq(#calls, 0)
+  end,
+
+  ["expanding: cancelling keeps the edit candidates of the last workflow"] = function()
+    open()
+    local path = vim.fn.tempname()
+    vim.fn.writefile({ "one" }, path)
+    with_stub(diff, "show_diff_for_block", function() end, function()
+      chat.run_workflow(workflow_opts({ w = W_EDIT }), "w go")
+      deliver(block_text(path, "one", "two"))
+    end)
+    local starts = {}
+    with_stub(diff, "find_all_blocks", function(_, start)
+      table.insert(starts, start or false)
+      return {}
+    end, function()
+      send("@cmd:`sleep 0.2` go")
+      chat.stop_job()
+      chat.apply_all_blocks()
+    end)
+    eq(#starts, 1)
+    assert(starts[1], "edit start was cleared")
+  end,
+
+  ["workflow: every step and resume use the CLAUDE.md of the starting cwd"] = function()
+    open()
+    local prev, start, other = vim.fn.getcwd(), vim.fn.tempname(), vim.fn.tempname()
+    vim.fn.mkdir(start, "p")
+    vim.fn.mkdir(other, "p")
+    local seen = {}
+    local ok, err = pcall(with_stub, claude_md, "read", function(cwd)
+      table.insert(seen, cwd)
+      return ""
+    end, function()
+      vim.fn.chdir(start)
+      local cwd = vim.fn.getcwd()
+      local opts = workflow_opts({ w = W_COMPLETE })
+      chat.run_workflow(opts, "w @cmd:`sleep 0.1` go")
+      vim.fn.chdir(other)
+      wait_request()
+      deliver("A-out")
+      deliver("no marker")
+      chat.resume_workflow(opts)
+      deliver("ok\n[APPROVE]")
+      eq(seen, { cwd, cwd, cwd })
+    end)
+    vim.fn.chdir(prev)
+    if not ok then error(err) end
+  end,
+
+  ["send is refused between the end of the text and the process exit"] = function()
+    open()
+    send("hello")
+    local rec = pending
+    rec.req.on_text("hi")
+    rec.req.on_done()
+    flush()
+    send("too early")
+    eq(#calls, 1)
+    eq(input_text(), "too early")
+    rec.req.on_exit(0)
+    flush()
+    send("now")
+    eq(#calls, 2)
+    deliver("ok")
+  end,
 }

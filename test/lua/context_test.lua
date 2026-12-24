@@ -844,10 +844,17 @@ return {
   end,
 
   ["async: a Lua error in one token does not stop the others"] = function()
-    local deps = fake_deps(function() error("boom") end)
-    local content = build("@tree @cmd:`echo fine`", {}, deps)
+    local runs = 0
+    local deps = fake_deps(function(argv)
+      runs = runs + 1
+      if runs == 1 then error("boom") end
+      if git_sub(argv) == "rev-parse" then return result({ lines = { "true" } }) end
+      return result({ lines = { "a.lua:1:hit" } })
+    end)
+    local content, display = build("@tree @grep:hit", {}, deps)
     assert(content:find("[Error expanding @tree: ", 1, true), content)
-    assert(content:find("fine", 1, true), content)
+    assert(content:find("a.lua:1:hit", 1, true), content)
+    eq(#display, 1)
   end,
 
   ["async: directory walk yields to the event loop"] = function()
@@ -863,6 +870,22 @@ return {
     eq(content, nil)
     assert(vim.wait(5000, function() return content ~= nil end, 5), "not finished")
     for i = 1, 5 do assert(content:find("/" .. i .. ".txt", 1, true), content) end
+  end,
+
+  ["async: directory walk follows links to directories and skips missing ones"] = function()
+    local dir, target = temp_dir(), temp_dir()
+    write_file(target .. "/inner.txt", "x")
+    assert(vim.loop.fs_symlink(target, dir .. "/link"))
+    local deps = fake_deps(function() return result({ code = 128 }) end)
+    assert(build("@tree:" .. dir, {}, deps):find("/link/inner.txt", 1, true), "link not followed")
+    assert(build("@tree:" .. dir .. "/none", {}, deps):find("(no files)", 1, true), "must be empty")
+  end,
+
+  ["default_run waits for the process to exit after a timeout"] = function()
+    local file = temp_dir() .. "/log"
+    local r = run({ "sh", "-c", ("trap 'sleep 0.2; echo end > %s; exit' TERM; while :; do sleep 0.05; done"):format(file) }, 100)
+    eq(r.timed_out, true)
+    eq(vim.fn.readfile(file), { "end" })
   end,
 
   ["default_run keeps partial output on timeout"] = function()
