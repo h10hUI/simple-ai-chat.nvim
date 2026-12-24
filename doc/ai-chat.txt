@@ -63,6 +63,12 @@ Run `:checkhealth ai-chat` to check them (|ai-chat-health|).
 :AiChatToggle           Open or restore the chat. If it is already visible,
                         toggle the focus between the two panes.
 
+                                                                  *:AiChatSel*
+:[range]AiChatSel       Open the chat with the lines in [range] as `@sel`.
+                        Without a range, the cursor line is used. Whole lines
+                        are always taken; the default visual <Leader>ac keeps
+                        the exact characters.
+
 ==============================================================================
 4. KEYMAPS                                                   *ai-chat-keymaps*
 
@@ -77,6 +83,7 @@ Set this before the plugin loads to define your own instead: >lua
     vim.g.ai_chat_default_keymaps = 0
     vim.keymap.set("n", "<leader>cc", "<Cmd>AiChatToggle<CR>")
     vim.keymap.set("n", "<leader>cq", "<Cmd>AiChatClose<CR>")
+    vim.keymap.set("x", "<leader>cc", ":AiChatSel<CR>")
 <
 Output pane ~
                                                       *ai-chat-keymaps-output*

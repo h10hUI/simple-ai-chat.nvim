@@ -93,6 +93,7 @@ can map them to any keys you like:
 vim.g.ai_chat_default_keymaps = 0
 vim.keymap.set("n", "<leader>cc", "<Cmd>AiChatToggle<CR>", { desc = "ai-chat: toggle" })
 vim.keymap.set("n", "<leader>cq", "<Cmd>AiChatClose<CR>", { desc = "ai-chat: close" })
+vim.keymap.set("x", "<leader>cc", ":AiChatSel<CR>", { desc = "ai-chat: open with the selected lines" })
 ```
 
 ## Quick start
@@ -116,7 +117,10 @@ vim.keymap.set("n", "<leader>cq", "<Cmd>AiChatClose<CR>", { desc = "ai-chat: clo
 | `<leader>ac` (visual) | Open chat with the selection as `@sel` |
 | `<leader>aq` | Hide chat (session and buffers are kept) |
 
-User commands: `:AiChatOpen` (open / restore), `:AiChatClose` (hide), `:AiChatToggle` (open / restore / toggle focus).
+User commands: `:AiChatOpen` (open / restore), `:AiChatClose` (hide), `:AiChatToggle` (open / restore / toggle focus), `:[range]AiChatSel` (open with the lines in the range as `@sel`).
+
+`:AiChatSel` always takes whole lines, because a `:` range has no columns. The
+default visual `<leader>ac` keeps the exact characters you selected.
 
 Hiding closes only the input/output windows. Buffers, session state and running
 requests or workflows stay alive; a hidden completion sends one INFO
@@ -178,7 +182,7 @@ Reference `@` tokens in your prompt; they are expanded into the message.
 | --- | --- | --- |
 | `@buf` | The buffer focused before opening chat | ✓ |
 | `@bufs` | All regular buffers that are listed or shown in a window. Listed but unloaded ones (e.g. added with `:badd`) are read from disk | ✓ |
-| `@sel` | Last visual selection (auto-set when opened from visual mode) | ✓ |
+| `@sel` | Last visual selection (auto-set when opened from visual mode or with `:AiChatSel`) | ✓ |
 | `@file:<path>` | File contents. With `*` `?` `[...]` `{...}`: glob (files only, 20 files / 200 KB max by default); add `!<pattern>` to exclude files | ✓ |
 | `@tree` / `@tree:<dir>` | File list of the working directory or a subdirectory (git-aware) | ✓ |
 | `@grep:<pattern>` | Search results (POSIX extended regex; no spaces in the pattern) | ✓ |
