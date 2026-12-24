@@ -49,9 +49,9 @@ local COMPACT_SYSTEM = [[
 
 -- BASE_SYSTEM + CLAUDE.md + 要約 + スキル一覧 + persona + /system + notice の順に連結する。
 -- 要約とスキル一覧は通常チャットだけが渡す（workflow は渡さない）。persona / notice は workflow 用。
-local function build_system(user_system, persona, notice, summary, skill_index)
+local function build_system(cwd, user_system, persona, notice, summary, skill_index)
   local parts = { BASE_SYSTEM }
-  local claude_md = claude_md_loader.read(vim.fn.getcwd())
+  local claude_md = claude_md_loader.read(cwd)
   if claude_md and claude_md ~= "" then
     table.insert(parts, claude_md)
   end
@@ -162,6 +162,18 @@ local function has_session()
     and state.input_buf and vim.api.nvim_buf_is_valid(state.input_buf)
 end
 
+-- リクエスト・workflow・`@` の展開のいずれかが進行中か。
+local function is_busy()
+  return state.job_id ~= nil or state.workflow ~= nil or state.expansion ~= nil
+end
+
+local function cancel_expansion()
+  if not state.expansion then return false end
+  state.expansion.cancel()
+  state.expansion = nil
+  return true
+end
+
 local function notify_hidden_completion(message)
   if is_visible() then return end
   vim.notify(message, vim.log.levels.INFO, { title = "ai-chat" })
@@ -180,6 +192,7 @@ end
 
 local function destroy_session()
   spinner_stop()
+  cancel_expansion()
   if state.job_id then
     job.stop(state.job_id)
     state.job_id = nil
@@ -536,6 +549,7 @@ end
 
 function M.stop_job()
   spinner_stop()
+  if cancel_expansion() then output_append({ "[cancelled]", "" }) end
   if state.workflow then state.workflow.cancelled = true end
   if state.job_id then
     job.stop(state.job_id)
@@ -565,21 +579,47 @@ local function apply_stickies(prompt)
   return table.concat(additions, " ") .. " " .. prompt
 end
 
--- 出力 buf に表示するユーザー発言（原文と @cmd / @tree / @grep の展開結果）。
+-- 出力 buf に表示するユーザー発言の原文。
 -- suffix はヘッダのラベルで、nil なら `**You**:`、"(retry)" なら `**You** (retry):`。
-local function user_lines(prompt, display_blocks, suffix)
+local function user_lines(prompt, suffix)
   local lines = { "**You**" .. (suffix or "") .. ":", "" }
-  for _, line in ipairs(vim.split(prompt, "\n", { plain = true })) do
-    table.insert(lines, line)
-  end
+  vim.list_extend(lines, vim.split(prompt, "\n", { plain = true }))
   table.insert(lines, "")
+  return lines
+end
+
+-- @cmd / @tree / @grep の展開結果。model を渡すと、応答の見出しを続ける。
+local function result_lines(display_blocks, model)
+  local lines = {}
   for _, block in ipairs(display_blocks) do
-    for _, line in ipairs(vim.split(block, "\n", { plain = true })) do
-      table.insert(lines, line)
-    end
+    vim.list_extend(lines, vim.split(block, "\n", { plain = true }))
     table.insert(lines, "")
   end
+  if model then vim.list_extend(lines, { "**" .. model .. "**:", "" }) end
   return lines
+end
+
+-- スティッキーを付与した prompt の @ を展開し、on_done(content, display_blocks) に渡す。
+-- 待ちが発生する間は state.expansion を持ち、送信などを受け付けない。
+local function expand_context(opts, prompt, on_done)
+  local gen = session_generation
+  local finished = false
+  local handle = context.build_user_content(apply_stickies(prompt), state, nil, opts.context,
+    function(content, display_blocks)
+      finished = true
+      if gen ~= session_generation then return end
+      if state.expansion then
+        state.expansion = nil
+        spinner_stop()
+      end
+      -- 展開中にバッファが消されたら、破棄されたセッションとして送信しない。
+      if not has_session() then return end
+      on_done(content, display_blocks)
+    end)
+  if not finished then
+    state.expansion = handle
+    spinner_start("コンテキスト展開中...")
+  end
 end
 
 -- 1 回のリクエストを実行し、応答を出力 buf にストリーミング表示する。
@@ -587,9 +627,14 @@ end
 -- cb:  on_done(text)      ストリーム完了時（usage 表示より前に呼ばれうる）
 --      on_complete(text)  Deno プロセスの正常終了後（usage 表示まで済んだ後）
 --      on_error(msg)
+--      on_abort(msg)      中断または異常終了で on_complete に至らなかったとき（on_error の後にも呼ばれうる）
 local function run_request(opts, req, cb)
   local gen = session_generation
   local prefix = req.label_prefix or ""
+  local job_id
+  local function release_job()
+    if state.job_id == job_id then state.job_id = nil end
+  end
   spinner_start(prefix .. "応答待ち...")
   state.assistant_acc = ""
 
@@ -638,7 +683,9 @@ local function run_request(opts, req, cb)
         append_lines(state.output_buf, { "", "" })
         scroll_to_bottom(state.output_win, state.output_buf)
       end
-      state.job_id = nil
+      -- on_complete（Stop フックの再送など）がある場合は、その判断が済む on_exit まで
+      -- 実行中として扱い、間に別の送信が割り込まないようにする。
+      if not cb.on_complete then release_job() end
       state.assistant_acc = nil
       done_completed = true
       if pending_usage then
@@ -661,7 +708,8 @@ local function run_request(opts, req, cb)
         end
         vim.notify(msg, vim.log.levels.ERROR, { title = "ai-chat" })
       end
-      state.job_id = nil
+      -- 起動済みなら、エラー表示の後もプロセスは動いていることがある。on_exit まで解除しない。
+      if job_id <= 0 then release_job() end
       state.assistant_acc = nil
       if cb.on_error then cb.on_error(msg) end
     end)
@@ -681,13 +729,18 @@ local function run_request(opts, req, cb)
   local function on_exit(code)
     vim.schedule(function()
       if gen ~= session_generation then return end
-      if code == 0 and done_completed and cb.on_complete then
-        cb.on_complete(final_text)
+      -- stop_job は state.job_id を消すので、残っていなければ中断された要求。
+      local cancelled = state.job_id ~= job_id
+      release_job()
+      if code == 0 and done_completed and not cancelled then
+        if cb.on_complete then cb.on_complete(final_text) end
+      elseif cb.on_abort then
+        cb.on_abort("deno exited with code " .. code)
       end
     end)
   end
 
-  state.job_id = job.start({
+  job_id = job.start({
     deno_script = opts.deno_script,
     provider = job.resolve_provider(opts.providers, req.model),
     payload = {
@@ -702,18 +755,25 @@ local function run_request(opts, req, cb)
     on_usage = on_usage,
     on_exit = on_exit,
   })
+  state.job_id = job_id
+end
+
+-- 通常チャット（と /retry）の system。展開中に cwd が変わっても影響しないよう、展開の前に組み立てる。
+local function build_chat_system()
+  local cwd = vim.fn.getcwd()
+  local ok, index = pcall(skills.prompt_index, cwd)
+  if not ok then index = nil end
+  return build_system(cwd, state.system, nil, nil, state.summary, index)
 end
 
 -- 通常チャット要求を送信し、応答を state.messages に積む。
 -- /send と /retry が同じ送信経路（system の要約付与を含む）を使うために共通化する。
 -- hook_ctx は通常チャット送信だけが渡す。nil（/retry）では Stop フックを実行しない。
-local function request_chat(opts, model, hook_ctx, on_fail)
+local function request_chat(opts, model, system, hook_ctx, on_fail)
   local gen = session_generation
-  local ok, index = pcall(skills.prompt_index, vim.fn.getcwd())
-  if not ok then index = nil end
   run_request(opts, {
     model = model,
-    system = build_system(state.system, nil, nil, state.summary, index),
+    system = system,
     messages = state.messages,
   }, {
     on_done = function(text)
@@ -750,7 +810,7 @@ local function request_chat(opts, model, hook_ctx, on_fail)
             output_append(marker_lines)
             local reason_msg = { role = "user", content = result.reason }
             table.insert(state.messages, reason_msg)
-            request_chat(opts, model, hook_ctx, function()
+            request_chat(opts, model, system, hook_ctx, function()
               -- 再送が失敗したら、user が連続しないよう追加した reason を取り除く
               for i = #state.messages, 1, -1 do
                 if state.messages[i] == reason_msg then
@@ -826,10 +886,10 @@ local function make_workflow_env(opts, run, session_model)
       if gen ~= session_generation or state.workflow ~= run then return end
       run_request(opts, {
         model = step.model or session_model,
-        system = build_system(state.system, step.persona, workflow.NOTICE),
+        system = build_system(run.cwd, state.system, step.persona, workflow.NOTICE),
         messages = { { role = "user", content = user_text } },
         label_prefix = step.name .. ": ",
-      }, cb)
+      }, vim.tbl_extend("force", cb, { on_abort = cb.on_error }))
     end,
     print = function(lines)
       if gen ~= session_generation then return end
@@ -839,6 +899,7 @@ local function make_workflow_env(opts, run, session_model)
       if gen ~= session_generation then return end
       if state.output_buf and vim.api.nvim_buf_is_valid(state.output_buf) then
         state.workflow_edit_start = vim.api.nvim_buf_line_count(state.output_buf)
+        state.workflow_cwd = run.cwd
       end
     end,
     check_edit = function(text)
@@ -855,6 +916,7 @@ local function make_workflow_env(opts, run, session_model)
     end,
     finish = function(info)
       if gen ~= session_generation then return end
+      if info.resume then info.resume.cwd = run.cwd end
       apply_workflow_finish(info)
     end,
     candidates = function()
@@ -869,7 +931,7 @@ local function make_workflow_env(opts, run, session_model)
 end
 
 function M.send(opts)
-  if state.job_id or state.workflow then return end
+  if is_busy() then return end
   if not is_visible() then return end
 
   local lines = vim.api.nvim_buf_get_lines(state.input_buf, 0, -1, false)
@@ -885,9 +947,7 @@ function M.send(opts)
   end
 
   table.insert(state.prompt_history, prompt)
-  state.last_prompt = prompt
   state.history_index = nil
-  state.workflow_edit_start = nil
 
   local cwd = vim.fn.getcwd()
   local hook_deps = hooks.default_deps()
@@ -897,51 +957,52 @@ function M.send(opts)
     output_append(notice_lines)
   end
 
-  local effective_prompt = apply_stickies(prompt)
   local model = current_model(opts)
-  local user_content, display_blocks = context.build_user_content(effective_prompt, state, nil, opts.context)
+  local system = build_chat_system()
+  output_append(user_lines(prompt))
 
-  local hook_display = nil
-  if loaded.status == "valid" then
-    local result = hooks.run_prompt(loaded.events.UserPromptSubmit or {}, prompt, cwd, hook_deps)
-    if result.status == "failure" then
-      hook_display = "[ERROR] hook UserPromptSubmit: " .. result.reason
-    elseif result.context then
-      user_content = user_content .. "\n\n" .. result.context
-      hook_display = "[HOOK] UserPromptSubmit: " .. result.context
+  expand_context(opts, prompt, function(user_content, display_blocks)
+    local hook_display = nil
+    if loaded.status == "valid" then
+      local result = hooks.run_prompt(loaded.events.UserPromptSubmit or {}, prompt, cwd, hook_deps)
+      if result.status == "failure" then
+        hook_display = "[ERROR] hook UserPromptSubmit: " .. result.reason
+      elseif result.context then
+        user_content = user_content .. "\n\n" .. result.context
+        hook_display = "[HOOK] UserPromptSubmit: " .. result.context
+      end
     end
-  end
 
-  local out = user_lines(prompt, display_blocks)
-  table.insert(out, "**" .. model .. "**:")
-  table.insert(out, "")
-  output_append(out)
+    output_append(result_lines(display_blocks, model))
 
-  if hook_display then
-    local display_lines = vim.split(hook_display, "\n", { plain = true })
-    table.insert(display_lines, "")
-    output_append(display_lines)
-  end
+    if hook_display then
+      local display_lines = vim.split(hook_display, "\n", { plain = true })
+      table.insert(display_lines, "")
+      output_append(display_lines)
+    end
 
-  table.insert(state.messages, { role = "user", content = user_content })
+    state.workflow_edit_start = nil
+    state.last_prompt = prompt
+    table.insert(state.messages, { role = "user", content = user_content })
 
-  local hook_ctx = nil
-  if loaded.status == "valid" then
-    hook_ctx = {
-      settings = loaded,
-      resend_count = 0,
-      stop_hook_active = false,
-      cwd = cwd,
-      deps = hook_deps,
-    }
-  end
-  request_chat(opts, model, hook_ctx)
+    local hook_ctx = nil
+    if loaded.status == "valid" then
+      hook_ctx = {
+        settings = loaded,
+        resend_count = 0,
+        stop_hook_active = false,
+        cwd = cwd,
+        deps = hook_deps,
+      }
+    end
+    request_chat(opts, model, system, hook_ctx)
+  end)
 end
 
 -- 直近の user 要求を履歴重複なしで再生成する。
 -- full_rest が空なら保存済みの user content を再送し、非空ならその内容で user を置き換える。
 function M.retry(opts, full_rest)
-  if state.job_id or state.workflow then return end
+  if is_busy() then return end
   if not has_session() then return end
 
   -- 対象 user の検証は状態を変更する前に行う。
@@ -961,44 +1022,47 @@ function M.retry(opts, full_rest)
   local edited = #text > 0
   local model = current_model(opts)
 
+  local system = build_chat_system()
+
+  state.history_index = nil
+
   -- 古い assistant 応答を履歴から取り除く（置換のため残さない）。
-  if #state.messages > 0 and state.messages[#state.messages].role == "assistant" then
-    table.remove(state.messages)
+  local function drop_reply()
+    if #state.messages > 0 and state.messages[#state.messages].role == "assistant" then
+      table.remove(state.messages)
+    end
   end
 
-  local display_prompt
-  local display_blocks = {}
+  if not edited then
+    -- 保存済みの user content をそのまま再送する。@cmd の再実行や @ の再展開はしない。
+    drop_reply()
+    state.workflow_edit_start = nil
+    output_append(user_lines(state.last_prompt or "(previous request)", " (retry)"))
+    output_append(result_lines({}, model))
+    request_chat(opts, model, system)
+    return
+  end
 
-  if edited then
+  table.insert(state.prompt_history, text)
+  output_append(user_lines(text, " (retry, edited)"))
+  -- 履歴の置き換えは展開後に行い、展開をキャンセルしたときは元の会話を残す。
+  expand_context(opts, text, function(user_content, display_blocks)
+    drop_reply()
     -- 直近の 1 往復のうち user を取り除き、編集内容で置き換える。
     if #state.messages > 0 and state.messages[#state.messages].role == "user" then
       table.remove(state.messages)
     end
-    table.insert(state.prompt_history, text)
-    display_prompt = text
+    state.workflow_edit_start = nil
     state.last_prompt = text
-    local user_content
-    user_content, display_blocks = context.build_user_content(apply_stickies(text), state, nil, opts.context)
     table.insert(state.messages, { role = "user", content = user_content })
-  else
-    -- 保存済みの user content をそのまま再送する。@cmd の再実行や @ の再展開はしない。
-    display_prompt = state.last_prompt or "(previous request)"
-  end
-
-  state.history_index = nil
-  state.workflow_edit_start = nil
-
-  local out = user_lines(display_prompt, display_blocks, edited and " (retry, edited)" or " (retry)")
-  table.insert(out, "**" .. model .. "**:")
-  table.insert(out, "")
-  output_append(out)
-
-  request_chat(opts, model)
+    output_append(result_lines(display_blocks, model))
+    request_chat(opts, model, system)
+  end)
 end
 
 -- 会話履歴を要約し、以降の通常チャットの system に引き継ぐ。
 function M.compact(opts, full_rest)
-  if state.job_id or state.workflow then return end
+  if is_busy() then return end
   if not has_session() then return end
 
   if ((full_rest or ""):gsub("^%s+", ""):gsub("%s+$", "")) ~= "" then
@@ -1048,6 +1112,8 @@ end
 
 -- /workflow の実行。full_rest はコマンド名以降の全文（複数行を含む）。
 function M.run_workflow(opts, full_rest)
+  if is_busy() then return end
+
   local map, load_err = workflow.resolve(opts)
   if load_err then
     output_append({ "", "[ERROR] .ai-chat/workflows.lua: " .. load_err, "" })
@@ -1070,23 +1136,27 @@ function M.run_workflow(opts, full_rest)
     return
   end
 
-  -- @ コンテキスト（@cmd / @tree / @grep を含む）とスティッキーは開始時に 1 回だけ展開する
-  local task_content, display_blocks = context.build_user_content(apply_stickies(task), state, nil, opts.context)
-  output_append(user_lines(task, display_blocks))
-
-  local run = { cancelled = false }
-  -- 新規実行は前回の復帰待ち状態を破棄する（解決・検証に失敗した場合は破棄しない）。
-  state.resume = nil
-  state.workflow = run
-  state.workflow_edit_start = nil
   local session_model = current_model(opts)
+  -- 展開中に cwd が変わっても、タスクと同じプロジェクトの CLAUDE.md を全 step で使う。
+  local cwd = vim.fn.getcwd()
+  output_append(user_lines(task))
+  -- @ コンテキスト（@cmd / @tree / @grep を含む）とスティッキーは開始時に 1 回だけ展開する
+  expand_context(opts, task, function(task_content, display_blocks)
+    output_append(result_lines(display_blocks))
 
-  workflow.run(def, name, task_content, make_workflow_env(opts, run, session_model))
+    local run = { cancelled = false, cwd = cwd }
+    -- 新規実行は前回の復帰待ち状態を破棄する（解決・検証・展開で終わった場合は破棄しない）。
+    state.resume = nil
+    state.workflow = run
+    state.workflow_edit_start = nil
+
+    workflow.run(def, name, task_content, make_workflow_env(opts, run, session_model))
+  end)
 end
 
 -- R: ABORT した workflow を保持状態から再開する。@ の再展開や def の再読込・再検証はしない。
 function M.resume_workflow(opts)
-  if state.job_id or state.workflow or state.resume_pending or not has_session() then return end
+  if is_busy() or state.resume_pending or not has_session() then return end
   local resume = state.resume
   if not resume then
     vim.notify("No aborted workflow to resume", vim.log.levels.INFO, { title = "ai-chat" })
@@ -1094,9 +1164,9 @@ function M.resume_workflow(opts)
   end
 
   local function start(max_steps)
-    if state.resume ~= resume or state.job_id or state.workflow then return end
+    if state.resume ~= resume or is_busy() then return end
     state.resume = nil
-    local run = { cancelled = false }
+    local run = { cancelled = false, cwd = resume.cwd }
     state.workflow = run
     local hud = state.hud
     workflow.run(resume.def, resume.name, resume.task, make_workflow_env(opts, run, current_model(opts)), {
@@ -1124,7 +1194,7 @@ function M.resume_workflow(opts)
   }, function(input)
     if gen ~= session_generation then return end
     state.resume_pending = nil
-    if state.resume ~= resume or state.job_id or state.workflow then return end
+    if state.resume ~= resume or is_busy() then return end
     local trimmed = vim.trim(input or "")
     if trimmed == "" then return end
     local value = tonumber(trimmed)

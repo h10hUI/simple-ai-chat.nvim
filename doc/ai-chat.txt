@@ -88,7 +88,7 @@ Set this before the plugin loads to define your own instead: >lua
 Output pane ~
                                                       *ai-chat-keymaps-output*
 i               Focus the input pane.
-<C-c>           Stop streaming.
+<C-c>           Stop streaming, or cancel while `@` tokens are expanding.
 gp              Pin the `@` token under the cursor (|ai-chat-sticky|).
 ga              Apply the code block at the cursor.
 gA              Apply all code blocks, one after another.
@@ -101,7 +101,8 @@ Input pane ~
                                                        *ai-chat-keymaps-input*
 <CR>            Normal: send.
 <C-CR>          Insert: send.
-<C-c>           Normal and insert: stop streaming.
+<C-c>           Normal and insert: stop streaming, or cancel while `@`
+                tokens are expanding.
 <Esc>  <C-j>    Normal: focus the output pane.
 <Up>  <Down>    Normal: prompt history.
 <C-x><C-o>      Insert: complete slash commands, `@` tokens, `@file:` paths,
@@ -129,8 +130,10 @@ Write these in a prompt. They are expanded when you send.
                         pinned.
 @skill:{name}           Body of a skill (|ai-chat-skills|).
 
-`@cmd`, `@tree` and `@grep:` stop after 10 seconds, and their results are also
-shown in the output pane. The AI never runs commands by itself.
+`@cmd`, `@tree` and `@grep:` run one at a time in the background, and the
+request is sent when they finish. <C-c> cancels it. Each stops after 10
+seconds, and the results are also shown in the output pane. The AI never runs
+commands by itself.
 
                                                            *ai-chat-file-glob*
 A `@file:` path containing `*`, `?`, `[...]` or `{...}` is a glob. Files are

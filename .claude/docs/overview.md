@@ -44,7 +44,7 @@ Neovim (Lua)
 - Deno は `deno run --allow-net=<host> --allow-env <deno_script>` で起動する。`<host>` は通常 `api.anthropic.com`、`providers` にマッチした場合はその `base_url` のホスト。
 - 外部コマンド（`@cmd` の `sh -c`、`@tree` / `@grep:` の git / grep）の実行は Lua 側だけで行う。AI の応答に含まれるコマンドの自動実行（tool use）はしない。必要なときは AI がユーザーに `@cmd` / `@tree` / `@grep:` の添付を依頼する。
 - Lua 側から HTTP を直接叩かない。Anthropic SDK は Deno 側でのみ使う。
-- 送信ガード：通常送信・`/retry`・`/compact`・`/workflow` は、実行中のジョブ（`state.job_id`）または workflow がある間は受け付けない（入力もクリアしない）。
+- 送信ガード：通常送信・`/retry`・`/compact`・`/workflow` は、実行中のジョブ（`state.job_id`）・workflow・`@` の展開（`state.expansion`）がある間は受け付けない（入力もクリアしない）。
 
 ---
 
@@ -163,7 +163,7 @@ test/lua/              # Lua 側のテスト（自前ランナー。`*_test.lua`
 | `]]` / `[[` | 次 / 前のコードブロックへジャンプ |
 | `gp` | カーソル下の `@` トークンをスティッキーに追加 |
 | `R` | 直近の `/workflow` が ABORT のとき再開 |
-| `<C-c>` | ストリーミング中断（workflow 実行中なら workflow 全体を中断） |
+| `<C-c>` | ストリーミング中断（workflow 実行中なら workflow 全体を中断。`@` の展開中なら送信を取り消す） |
 
 ### チャットウィンドウ内（入力ペイン）
 
@@ -171,7 +171,7 @@ test/lua/              # Lua 側のテスト（自前ランナー。`*_test.lua`
 |---|---|
 | `<CR>`（ノーマルモード） | 送信 |
 | `<C-CR>`（インサートモード） | 送信 |
-| `<C-c>`（ノーマル / インサート） | ストリーミング中断 |
+| `<C-c>`（ノーマル / インサート） | ストリーミング中断（`@` の展開中なら送信を取り消す） |
 | `<Esc>`（ノーマルモード） | 出力ペインにフォーカス |
 | `<C-j>`（ノーマルモード） | 出力ペインにフォーカス（`<Esc>` と同じ） |
 | `<Up>` / `<Down>`（ノーマルモード） | プロンプト履歴（送信したプロンプト原文。セッションスコープ） |
@@ -248,7 +248,8 @@ require('ai-chat').setup({
 - **`@tree` / `@tree:<dir>`**：1 行 1 パスのフラットな一覧（パス昇順）。git 管理下なら `git ls-files -co --exclude-standard`、管理外なら `readdir` の再帰走査（`.git` / `node_modules` 除外）。上限 2,000 エントリ / 100 KB（`[truncated: N entries omitted]`）。0 件は `(no files)`。
 - **`@grep:<pattern>`**：git 管理下なら `git grep -n -E`、失敗時・管理外は `grep -rnE`（`.git` / `node_modules` 除外）。出力は `path:line:text`。上限 500 行 / 100 KB（`[truncated: output limit reached]`）。0 件は `(no matches)`、検索失敗は `[Error running search: <pattern>]`。
 - **`@tree` / `@grep:` の共通**：10 秒（git 判定を含む総予算）で打ち切り、部分結果の末尾に `[timeout after 10s]`。展開結果は出力ペインにも `─── <token>` … `───` で表示する。
-- **`@cmd:`**：`sh -c` で送信時に 1 回だけ同期実行（`jobstart()` + `jobwait()`、cwd は Neovim の cwd）。10 秒でタイムアウト（`[timeout after 10s]`）、stdout + stderr 合計 100,000 バイトで切り詰め（`[truncated]`）、終了コード非 0 は `[exit code: N]`、起動失敗は `[Error running command: <command>]`。出力は出力ペインにも `─── $ <command>` … `───` で表示する。
+- **`@cmd:`**：`sh -c` で送信時に 1 回だけ実行（cwd は Neovim の cwd）。10 秒でタイムアウト（`[timeout after 10s]`）、stdout + stderr 合計 100,000 バイトで切り詰め（`[truncated]`）、終了コード非 0 は `[exit code: N]`、起動失敗は `[Error running command: <command>]`。出力は出力ペインにも `─── $ <command>` … `───` で表示する。
+- **`@cmd` / `@tree` / `@grep:` の実行**：非同期に 1 つずつ実行し、すべて終わってからリクエストを送る。待っている間も Neovim は操作でき、`<C-c>` で送信ごと取り消せる。展開中は送信・`/retry`・`/compact`・`/workflow` を受け付けない。`@buf` や `@file:` などは送信した時点の内容を使う。詳細は [async-context-spec.md](async-context-spec.md)。
 - **`@skill:<name>`**：未知は `[Error: unknown skill: <name>]`、無効は `[Error: invalid skill: <name>: <理由>]`。どちらも送信は止めない。
 
 ### 例

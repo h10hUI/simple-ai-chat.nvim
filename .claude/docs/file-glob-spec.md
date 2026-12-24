@@ -89,7 +89,7 @@ require("ai-chat").setup({
 | `test/lua/init_test.lua` | 上限の既定値・部分的な上書き・不正な値の警告と既定値への復帰を検証する。 |
 | `test/lua/chat_test.lua` | 通常送信・`/retry <text>`・`/workflow` に設定した上限が届くことと、`gp` が除外指定を保つことを検証する。 |
 
-- glob の展開はプロンプト送信時（`build_user_content` 内）に同期的に行う。
+- glob の展開はプロンプト送信時（`build_user_content` 内）に同期的に行う。同じプロンプトの `@cmd` / `@tree` / `@grep:` より先に読む（[async-context-spec.md](async-context-spec.md)）。
 - 上限の既定値と記号はこの仕様を正とし、実装では定数にする。
 
 ### テスト

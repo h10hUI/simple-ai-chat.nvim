@@ -137,7 +137,7 @@ set before the plugin loads. User commands are always available.
 | Key | Action |
 | --- | --- |
 | `i` | Focus input pane |
-| `<C-c>` | Stop streaming |
+| `<C-c>` | Stop streaming, or cancel while `@` tokens are expanding |
 | `gp` | Pin the `@token` under the cursor |
 | `ga` | Apply the code block at the cursor (diff) |
 | `gA` | Apply all code blocks, one after another |
@@ -152,7 +152,7 @@ set before the plugin loads. User commands are always available.
 | --- | --- | --- |
 | `<CR>` | normal | Send |
 | `<C-CR>` | insert | Send |
-| `<C-c>` | normal/insert | Stop streaming |
+| `<C-c>` | normal/insert | Stop streaming, or cancel while `@` tokens are expanding |
 | `<Esc>` / `<C-j>` | normal | Focus output pane |
 | `<Up>` / `<Down>` | normal | Prompt history |
 | `<C-x><C-o>` | insert | Complete (see below) |
@@ -202,6 +202,8 @@ Reference `@` tokens in your prompt; they are expanded into the message.
 
 - All expansion happens when you send. `@cmd` / `@tree` / `@grep:` results are
   also shown in the output pane.
+- `@cmd`, `@tree` and `@grep:` run one at a time in the background, so Neovim stays
+  usable. The request is sent when they finish; `<C-c>` cancels it.
 - `@cmd`, `@tree` and `@grep:` stop after 10 seconds (`[timeout after 10s]`).
   Output limits: `@cmd` 100 KB, `@tree` 2,000 entries / 100 KB, `@grep:` 500 lines / 100 KB.
 - Exclude files from a glob with `!<pattern>` (repeatable). A pattern without `/` is

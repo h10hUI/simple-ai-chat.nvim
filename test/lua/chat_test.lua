@@ -51,6 +51,11 @@ local function flush()
   for _ = 1, 20 do vim.wait(5) end
 end
 
+-- 非同期の展開が終わり、リクエストが出るまで待つ。
+local function wait_request()
+  assert(vim.wait(5000, function() return pending ~= nil end, 5), "no request was sent")
+end
+
 local function reset()
   calls = {}
   pending = nil
@@ -374,6 +379,7 @@ return {
     vim.fn.chdir(dir)
     local ok, err = pcall(function()
       send("@tree list")
+      wait_request()
       assert(out_text():find("─── @tree", 1, true), out_text())
       assert(out_text():find("shown.txt", 1, true), out_text())
       deliver("ok")
@@ -647,6 +653,7 @@ return {
     local orig = vim.notify
     vim.notify = function() end
     rec.req.on_error("boom")
+    rec.req.on_exit(1)
     flush()
     vim.notify = orig
     send("next")
@@ -855,6 +862,7 @@ return {
     vim.fn.chdir(dir)
     local ok, err = pcall(function()
       chat.run_workflow(workflow_opts({ w = W_ONCE }), "w @tree go")
+      wait_request()
       local first = calls[1].req.payload.messages[1].content
       assert(first:find("<context @tree>", 1, true), first)
       assert(first:find("exists.txt", 1, true), first)
@@ -1142,6 +1150,7 @@ return {
       local rec = pending
       pending = nil
       rec.req.on_error("boom")
+      rec.req.on_exit(1)
       flush()
     end)
     eq(#calls, 1)
@@ -1155,6 +1164,7 @@ return {
     local rec = pending
     pending = nil
     rec.req.on_error("x")
+    rec.req.on_exit(1)
     flush()
     chat.resume_workflow(opts2)
     eq(#calls, 4)
@@ -1830,6 +1840,7 @@ return {
       local orig = vim.notify
       vim.notify = function() end
       rec.req.on_error("boom")
+      rec.req.on_exit(1)
       flush()
       vim.notify = orig
       eq(run_calls, 0)
@@ -2192,6 +2203,7 @@ return {
         local old_in, old_out = input_buf(), find_buf("ai-chat")
         local by_ft = { ["ai-chat-input"] = old_in, ["ai-chat"] = old_out }
         send("second")
+        wait_request()
         local rec = pending
         assert(rec, case.name .. ": pending request missing")
         pending = nil
@@ -2328,6 +2340,7 @@ return {
 
     local msgs = with_notify(function()
       rec.req.on_error("hidden boom")
+      rec.req.on_exit(1)
       flush()
     end)
     local errs = error_notifications(msgs)
@@ -2632,6 +2645,7 @@ return {
     chat.close()
     local msgs = with_notify(function()
       rec.req.on_error("api boom")
+      rec.req.on_exit(1)
       flush()
     end)
     local errs = error_notifications(msgs)
@@ -2688,5 +2702,261 @@ return {
     eq(input_buf(), in_buf)
     eq(find_buf("ai-chat"), out_buf)
     assert(out_text():find("hi", 1, true), out_text())
+  end,
+
+  ["expanding: shows the prompt first and ignores other requests until done"] = function()
+    open()
+    send("hello")
+    deliver("hi")
+    send("@cmd:`sleep 0.2; echo result` go")
+    eq(#calls, 1)
+    assert(out_text():find("sleep 0.2; echo result` go", 1, true), out_text())
+
+    send("another")
+    eq(input_text(), "another")
+    chat.retry(OPTS)
+    chat.compact(OPTS)
+    chat.run_workflow(workflow_opts({ w = W_ONCE }), "w other")
+    eq(#calls, 1)
+
+    wait_request()
+    eq(#calls, 2)
+    local msgs = last_payload().messages
+    eq(#msgs, 3)
+    assert(msgs[3].content:find("result", 1, true), msgs[3].content)
+    assert(out_text():find("─── %$ sleep.-result\n───\n\n%*%*test%-model%*%*:"), out_text())
+    deliver("done")
+    send("next")
+    eq(#calls, 3)
+    deliver("ok")
+  end,
+
+  ["expanding: stop_job cancels without sending, and history is kept"] = function()
+    open()
+    send("hello")
+    deliver("hi")
+    send("@cmd:`sleep 0.2` go")
+    chat.stop_job()
+    chat.stop_job()
+    local _, count = out_text():gsub("%[cancelled%]", "")
+    eq(count, 1)
+    chat.retry(OPTS, "@cmd:`sleep 0.2` edited")
+    chat.stop_job()
+    vim.wait(300)
+    eq(#calls, 1)
+
+    chat.retry(OPTS)
+    eq(#calls, 2)
+    eq(last_payload().messages, { { role = "user", content = "hello" } })
+    assert(out_text():find("(retry):\n\nhello", 1, true) or out_text():find("%(retry%)%*%*:\n\nhello"), out_text())
+    deliver("again")
+  end,
+
+  ["expanding: continues while hidden and is dropped with the session"] = function()
+    open()
+    send("@cmd:`sleep 0.1; echo hidden` go")
+    chat.close()
+    wait_request()
+    assert(last_payload().messages[1].content:find("hidden", 1, true), "content missing")
+    deliver("ok")
+
+    open()
+    send("@cmd:`sleep 0.1` go")
+    open()
+    vim.wait(300)
+    eq(#calls, 0)
+    assert(not out_text():find("[cancelled]", 1, true), out_text())
+    send("fresh")
+    eq(#calls, 1)
+    deliver("ok")
+  end,
+
+  ["expanding: cancelling a new workflow keeps the aborted one resumable"] = function()
+    open()
+    local opts = workflow_opts({ w = W_COMPLETE })
+    chat.run_workflow(opts, "w first")
+    deliver("A-out")
+    deliver("no marker")
+    chat.run_workflow(opts, "w @cmd:`sleep 0.2` second")
+    chat.resume_workflow(opts)
+    eq(#calls, 2)
+    chat.stop_job()
+    chat.resume_workflow(opts)
+    eq(#calls, 3)
+    assert(last_payload().messages[1].content:find("B A-out", 1, true), "wrong step")
+    deliver("ok\n[APPROVE]")
+  end,
+
+  ["expanding: a buffer wiped meanwhile drops the request"] = function()
+    open()
+    send("@cmd:`sleep 0.1` go")
+    vim.api.nvim_buf_delete(input_buf(), { force = true })
+    vim.wait(300)
+    eq(#calls, 0)
+  end,
+
+  ["expanding: cancelling keeps the edit candidates of the last workflow"] = function()
+    open()
+    local path = vim.fn.tempname()
+    vim.fn.writefile({ "one" }, path)
+    with_stub(diff, "show_diff_for_block", function() end, function()
+      chat.run_workflow(workflow_opts({ w = W_EDIT }), "w go")
+      deliver(block_text(path, "one", "two"))
+    end)
+    local starts = {}
+    with_stub(diff, "find_all_blocks", function(_, start)
+      table.insert(starts, start or false)
+      return {}
+    end, function()
+      send("@cmd:`sleep 0.2` go")
+      chat.stop_job()
+      chat.apply_all_blocks()
+    end)
+    eq(#starts, 1)
+    assert(starts[1], "edit start was cleared")
+  end,
+
+  ["workflow: every step and resume use the CLAUDE.md of the starting cwd"] = function()
+    open()
+    local prev, start, other = vim.fn.getcwd(), vim.fn.tempname(), vim.fn.tempname()
+    vim.fn.mkdir(start, "p")
+    vim.fn.mkdir(other, "p")
+    local seen = {}
+    local ok, err = pcall(with_stub, claude_md, "read", function(cwd)
+      table.insert(seen, cwd)
+      return ""
+    end, function()
+      vim.fn.chdir(start)
+      local cwd = vim.fn.getcwd()
+      local opts = workflow_opts({ w = W_COMPLETE })
+      chat.run_workflow(opts, "w @cmd:`sleep 0.1` go")
+      vim.fn.chdir(other)
+      wait_request()
+      deliver("A-out")
+      deliver("no marker")
+      chat.resume_workflow(opts)
+      deliver("ok\n[APPROVE]")
+      eq(seen, { cwd, cwd, cwd })
+    end)
+    vim.fn.chdir(prev)
+    if not ok then error(err) end
+  end,
+
+  ["send is refused between the end of the text and the process exit"] = function()
+    open()
+    send("hello")
+    local rec = pending
+    rec.req.on_text("hi")
+    rec.req.on_done()
+    flush()
+    send("too early")
+    eq(#calls, 1)
+    eq(input_text(), "too early")
+    rec.req.on_exit(0)
+    flush()
+    send("now")
+    eq(#calls, 2)
+    deliver("ok")
+  end,
+
+  ["stop after the text ended: a workflow aborts and can be resumed, a chat stays usable"] = function()
+    for _, code in ipairs({ 0, 143 }) do
+      open()
+      local opts = workflow_opts({ w = W_COMPLETE })
+      chat.run_workflow(opts, "w go")
+      local rec = pending
+      rec.req.on_text("A-out")
+      rec.req.on_done()
+      flush()
+      chat.stop_job()
+      rec.req.on_exit(code)
+      flush()
+      eq(#calls, 1)
+      assert(out_text():find("stopped by user", 1, true), out_text())
+      chat.resume_workflow(opts)
+      eq(#calls, 2)
+      deliver("A-out")
+      deliver("ok\n[APPROVE]")
+
+      send("hello")
+      rec = pending
+      rec.req.on_done()
+      flush()
+      chat.stop_job()
+      rec.req.on_exit(code)
+      flush()
+      send("next")
+      eq(#calls, 5)
+      deliver("ok")
+    end
+  end,
+
+  ["send is refused after a stderr message until the process exits"] = function()
+    open()
+    send("hello")
+    local rec = pending
+    rec.req.on_error("warning")
+    flush()
+    send("too early")
+    eq(#calls, 1)
+    rec.req.on_exit(1)
+    flush()
+    send("now")
+    eq(#calls, 2)
+    deliver("ok")
+  end,
+
+  ["send works again after deno could not be started"] = function()
+    open()
+    with_stub(job, "start", function(req)
+      req.on_error("not set")
+      return -1
+    end, function()
+      send("hello")
+      flush()
+    end)
+    send("again")
+    eq(#calls, 1)
+    deliver("ok")
+  end,
+
+  ["workflow edits are checked and applied in the starting cwd, chat blocks in the current one"] = function()
+    open()
+    local prev, start, other = vim.fn.getcwd(), vim.fn.tempname(), vim.fn.tempname()
+    for _, dir in ipairs({ start, other }) do
+      vim.fn.mkdir(dir, "p")
+      vim.fn.writefile({ dir == start and "one" or "else" }, dir .. "/f.lua")
+    end
+    local targets = {}
+    local function review()
+      vim.api.nvim_set_current_win(find_win("ai-chat"))
+      vim.fn.search("^```lua:f.lua", "bw")
+      local orig = diff.review_block_pairs
+      with_stub(diff, "review_block_pairs", function(block, state)
+        orig(block, state, {
+          confirm = function(_, _, _, cb) cb("adopt") end,
+          apply = function(target) table.insert(targets, vim.fn.fnamemodify(target.path, ":h")) end,
+          notify = function() end,
+        })
+      end, chat.review_block_pairs_at_cursor)
+      flush()
+    end
+    local ok, err = pcall(function()
+      vim.fn.chdir(start)
+      with_stub(diff, "show_diff_for_block", function() end, function()
+        chat.run_workflow(workflow_opts({ w = W_EDIT }), "w @cmd:`sleep 0.1` go")
+        vim.fn.chdir(other)
+        wait_request()
+        deliver(block_text("f.lua", "one", "two"))
+      end)
+      assert(not out_text():find("[edit check]", 1, true), out_text())
+      review()
+      send("chat")
+      deliver(block_text("f.lua", "else", "two"))
+      review()
+    end)
+    vim.fn.chdir(prev)
+    if not ok then error(err) end
+    eq(targets, { vim.fn.resolve(start), vim.fn.resolve(other) })
   end,
 }

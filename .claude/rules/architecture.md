@@ -26,4 +26,4 @@
 - 通常チャットの一部として、ユーザーが `.claude/settings.json` の `hooks` に明示的に宣言した `UserPromptSubmit` / `Stop` コマンドの実行と、`Stop` による 1 応答につき 1 回の再送は許可する。フックは Lua 側で実行し、AI の応答に含まれるコマンドを自動実行するものではない。
 - `/retry`・`/workflow` の step・`/compact` はフック対象外とし、設定の読み込み・通知・コマンド実行・再送を行わない。
 - `Stop` の再送は保存済み履歴に `reason` を追加して同じ設定で再送し、`@` の再展開・`@cmd` の再実行・設定の再読込・`UserPromptSubmit` の再実行をしない。再送は 1 応答につき 1 回までとする。
-- `/retry` と `/compact` は実行中ジョブ（`state.job_id` / `state.workflow`）がある間は何もしない。
+- `/retry` と `/compact` は実行中ジョブや `@` の展開（`state.job_id` / `state.workflow` / `state.expansion`）がある間は何もしない。

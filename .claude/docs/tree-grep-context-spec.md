@@ -101,7 +101,7 @@ AI にファイル一覧や検索結果を渡すための探索系コンテキ�
 
 ## 決定事項
 
-- 探索は送信時（`build_user_content` 内）に同期実行する。常駐プロセスやキャッシュは持たない。
+- 探索は送信時（`build_user_content` 内）に非同期で実行する（[async-context-spec.md](async-context-spec.md)）。常駐プロセスやキャッシュは持たない。
 - git 管理下では git に列挙・検索を任せる。`.gitignore` の独自解釈はしない。
 - git が使えない場合は Lua 走査 / `grep` にフォールバックし、`.git` と `node_modules` を除外する。
 - `@grep:` のパターンは POSIX 拡張正規表現（`-E`）。空白を含む検索はスコープ外とし、`@cmd:` を案内する。

@@ -46,6 +46,7 @@
 | 条件 | 動作 |
 | --- | --- |
 | `state.job_id` がある | コマンドを処理しない。入力もクリアしない |
+| `state.expansion` がある（`@` の展開中） | 同上 |
 | `state.workflow` がある | コマンドを処理しない。入力もクリアしない |
 | `full_rest` が空でない | 出力ペインに `[ERROR] /compact takes no arguments` を表示し、リクエストを送らない |
 | `state.messages` が空 | 出力ペインに `[ERROR] /compact: no conversation history` を表示し、リクエストを送らない |
