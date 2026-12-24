@@ -18,7 +18,7 @@ end
 return {
   ["doc: commands, slash commands and options are all documented"] = function()
     local tags = help_tags()
-    local expected = { "ai-chat", ":AiChatOpen", ":AiChatClose", ":AiChatToggle", "ai-chat-option-deno_script" }
+    local expected = { "ai-chat", ":AiChatOpen", ":AiChatClose", ":AiChatToggle", ":AiChatSel", "ai-chat-option-deno_script" }
     for _, name in ipairs(require("ai-chat.commands").names()) do
       table.insert(expected, "ai-chat-/" .. name)
     end
