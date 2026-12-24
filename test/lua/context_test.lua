@@ -219,6 +219,14 @@ return {
     assert(content:find("[truncated: 1 file(s) omitted]", 1, true), content)
   end,
 
+  ["build_user_content: a fractional file count limit is never exceeded"] = function()
+    local dir = temp_dir()
+    for i = 1, 2 do write_file(dir .. "/" .. i .. ".txt", "x") end
+    local opts = { file_glob = { max_files = 1.5 } }
+    local content = context.build_user_content("@file:" .. dir .. "/*.txt", {}, nil, opts)
+    assert(content:find("[truncated: 1 file(s) omitted]", 1, true), content)
+  end,
+
   ["build_user_content: glob uses the configured byte limit"] = function()
     local dir = temp_dir()
     write_file(dir .. "/a.txt", string.rep("x", 150000))

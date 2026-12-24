@@ -179,7 +179,7 @@ local function context_file_glob(pattern, limits)
       body = table.concat(lines, "\n")
     end
     local size = #body
-    if included < max_files and total + size <= max_bytes then
+    if included + 1 <= max_files and total + size <= max_bytes then
       table.insert(blocks, file_fence(path, body))
       total = total + size
       included = included + 1
