@@ -342,8 +342,8 @@ local function setup_output_keymaps(buf)
     if grep_token then
       cleaned = strip_trailing_jp_punct(grep_token)
     elseif vim.startswith(word, "@file:") then
-      -- @file: だけは除外指定の `!` も含める。文末の感嘆符と区別できない末尾の `!` は落とす。
-      cleaned = word:match("^(@[%w:/._%-%*%?%[%]{}~,$!]+)"):gsub("!+$", "")
+      -- @file: だけは除外指定の `!` と `[^a]` の `^` も含める。文末の感嘆符と区別できない末尾の `!` は落とす。
+      cleaned = word:match("^(@[%w:/._%-%*%?%[%]{}~,$!^]+)"):gsub("!+$", "")
     else
       -- それ以外はパス・glob 文字だけで切り出し、後続の本文を取り込まない。
       -- `,` は {a,b} glob、`$` は $ENV を欠かさないために含める。
