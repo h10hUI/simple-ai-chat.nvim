@@ -18,6 +18,14 @@ local GREP_COLLECT_MAX_LINES = GREP_MAX_LINES + 1
 local GREP_COLLECT_MAX_BYTES = GREP_MAX_BYTES + 4096
 local SEARCH_TIMEOUT_MS = 10000
 local WALK_SLICE_MS = 20
+local MAX_PENDING_SCANS = 2
+
+-- 相対パスを cwd 基準の絶対パスにする。
+function M.absolute_path(path, cwd)
+  if path:sub(1, 1) == "/" then return path end
+  if vim.fn.has("win32") == 1 and (path:sub(1, 1) == "\\" or path:match("^%a:[/\\]")) then return path end
+  return cwd .. "/" .. path
+end
 
 local function buf_path(buf)
   local path = vim.api.nvim_buf_get_name(buf)
@@ -352,7 +360,11 @@ end
 
 -- ディレクトリの内容を別スレッドで読み、{ name, kind } をファイル名順に返す。読めなければ空。
 -- 応答しないマウントなどで timeout_ms を過ぎたら、待つのをやめて nil を返す。
+-- 実行中の読み取りは取り消せないため、応答しないマウントで繰り返しても、共有のワーカー
+-- スレッドを使い切らないよう、返ってこない読み取りが MAX_PENDING_SCANS 件あれば始めない。
+local pending_scans = 0
 local function await_scandir(path, timeout_ms)
+  if pending_scans >= MAX_PENDING_SCANS then return nil end
   local uv = vim.uv or vim.loop
   local handle, timed_out = coroutine.yield(function(resume)
     local req, timer
@@ -365,7 +377,12 @@ local function await_scandir(path, timeout_ms)
       if select("#", ...) > 0 then resume(...) end
     end
     timer = vim.defer_fn(function() settle(nil, true) end, math.max(0, math.floor(timeout_ms)))
-    req = uv.fs_scandir(path, vim.schedule_wrap(function(_, result) settle(result, false) end))
+    pending_scans = pending_scans + 1
+    local deliver = vim.schedule_wrap(function(result) settle(result, false) end)
+    req = uv.fs_scandir(path, function(_, result)
+      pending_scans = pending_scans - 1
+      deliver(result)
+    end)
     return function() settle() end
   end)
   if timed_out then return nil end
@@ -630,11 +647,7 @@ local function walk_files(dir, deadline, deps)
   local timed_out = false
   local slice_start = nil
 
-  local function absolute(path)
-    if path:sub(1, 1) == "/" then return path end
-    if vim.fn.has("win32") == 1 and (path:sub(1, 1) == "\\" or path:match("^%a:[/\\]")) then return path end
-    return deps.cwd .. "/" .. path
-  end
+  local function absolute(path) return M.absolute_path(path, deps.cwd) end
 
   local function walk(path)
     local entries = await_scandir(absolute(path), deadline - deps.now_ms())

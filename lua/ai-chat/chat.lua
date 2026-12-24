@@ -899,6 +899,7 @@ local function make_workflow_env(opts, run, session_model)
       if gen ~= session_generation then return end
       if state.output_buf and vim.api.nvim_buf_is_valid(state.output_buf) then
         state.workflow_edit_start = vim.api.nvim_buf_line_count(state.output_buf)
+        state.workflow_cwd = run.cwd
       end
     end,
     check_edit = function(text)

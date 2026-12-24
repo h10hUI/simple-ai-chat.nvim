@@ -905,15 +905,30 @@ return {
   ["async: a stalled directory read ends at the deadline"] = function()
     local uv = vim.uv or vim.loop
     local orig = uv.fs_scandir
-    uv.fs_scandir = function() return nil end
+    local callbacks = {}
+    uv.fs_scandir = function(_, cb)
+      table.insert(callbacks, cb)
+      return { cancel = function() end }
+    end
     local clock = 0
     local deps = fake_deps(function() return result({ code = 128 }) end, function()
       clock = clock + 3200
       return clock
     end)
-    local ok, content = pcall(build, "@tree:/tmp", {}, deps)
+    local ok, err = pcall(function()
+      for _ = 1, 4 do
+        clock = 0
+        assert(build("@tree:/tmp", {}, deps):find("[timeout after 10s]", 1, true), "marker missing")
+      end
+      -- 返ってこない読み取りは 2 件までしか残さない。
+      eq(#callbacks, 2)
+      for _, cb in ipairs(callbacks) do cb("ECANCELED") end
+    end)
     uv.fs_scandir = orig
-    assert(ok, content)
-    assert(content:find("[timeout after 10s]", 1, true), content)
+    assert(ok, err)
+    local dir = temp_dir()
+    write_file(dir .. "/back.txt", "x")
+    local content = build("@tree:" .. dir, {}, fake_deps(function() return result({ code = 128 }) end))
+    assert(content:find("back.txt", 1, true), content)
   end,
 }

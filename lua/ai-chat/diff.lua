@@ -1,4 +1,5 @@
 local M = {}
+local context = require("ai-chat.context")
 
 local function parse_header(info)
   if info == nil or info == "" then return "", nil end
@@ -102,9 +103,20 @@ local function find_loaded_buffer(path)
   return nil
 end
 
+-- 相対パスの基準。workflow の適用候補は、途中で cwd が変わっても開始時の cwd で解決し、
+-- 別プロジェクトの同名ファイルを変更しないようにする。それ以外は現在の cwd を使う。
+-- start_line の無いブロック（step 直後の検証）は、実行中の workflow の出力として扱う。
+local function base_dir(block, state)
+  local start = state and state.workflow_edit_start
+  if start and state.workflow_cwd and (not block.start_line or block.start_line >= start) then
+    return state.workflow_cwd
+  end
+  return vim.fn.getcwd()
+end
+
 local function resolve_target(block, state)
   if block.path and block.path ~= "" then
-    local path = normalize_path(vim.fn.expand(block.path))
+    local path = normalize_path(context.absolute_path(vim.fn.expand(block.path), base_dir(block, state)))
     local buf = find_loaded_buffer(path)
     if buf then
       return {

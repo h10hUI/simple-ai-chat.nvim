@@ -2919,4 +2919,44 @@ return {
     eq(#calls, 1)
     deliver("ok")
   end,
+
+  ["workflow edits are checked and applied in the starting cwd, chat blocks in the current one"] = function()
+    open()
+    local prev, start, other = vim.fn.getcwd(), vim.fn.tempname(), vim.fn.tempname()
+    for _, dir in ipairs({ start, other }) do
+      vim.fn.mkdir(dir, "p")
+      vim.fn.writefile({ dir == start and "one" or "else" }, dir .. "/f.lua")
+    end
+    local targets = {}
+    local function review()
+      vim.api.nvim_set_current_win(find_win("ai-chat"))
+      vim.fn.search("^```lua:f.lua", "bw")
+      local orig = diff.review_block_pairs
+      with_stub(diff, "review_block_pairs", function(block, state)
+        orig(block, state, {
+          confirm = function(_, _, _, cb) cb("adopt") end,
+          apply = function(target) table.insert(targets, vim.fn.fnamemodify(target.path, ":h")) end,
+          notify = function() end,
+        })
+      end, chat.review_block_pairs_at_cursor)
+      flush()
+    end
+    local ok, err = pcall(function()
+      vim.fn.chdir(start)
+      with_stub(diff, "show_diff_for_block", function() end, function()
+        chat.run_workflow(workflow_opts({ w = W_EDIT }), "w @cmd:`sleep 0.1` go")
+        vim.fn.chdir(other)
+        wait_request()
+        deliver(block_text("f.lua", "one", "two"))
+      end)
+      assert(not out_text():find("[edit check]", 1, true), out_text())
+      review()
+      send("chat")
+      deliver(block_text("f.lua", "else", "two"))
+      review()
+    end)
+    vim.fn.chdir(prev)
+    if not ok then error(err) end
+    eq(targets, { vim.fn.resolve(start), vim.fn.resolve(other) })
+  end,
 }
