@@ -182,6 +182,92 @@ return {
     assert(content:find("no files match", 1, true) == nil, content)
   end,
 
+  ["build_user_content: glob excludes by file name and by path"] = function()
+    local dir = temp_dir()
+    vim.fn.mkdir(dir .. "/test", "p")
+    for _, name in ipairs({ "a.ts", "a.test.ts", "b.d.ts", "Test.ts", "test/c.ts" }) do
+      write_file(dir .. "/" .. name, "x")
+    end
+    local function files(suffix)
+      local content = context.build_user_content("@file:" .. dir .. "/**/*.ts" .. suffix, {})
+      local found = {}
+      for path in content:gmatch("```%w*:([^\n]+)") do table.insert(found, path:sub(#dir + 2)) end
+      table.sort(found)
+      return found
+    end
+    -- `/` なし: ファイル名だけに一致。フォルダ名の test や大文字の Test は残る。
+    local prev = vim.o.ignorecase
+    vim.o.ignorecase = true
+    local ok, result = pcall(files, "!*test*")
+    vim.o.ignorecase = prev
+    assert(ok, result)
+    eq(result, { "Test.ts", "a.ts", "b.d.ts", "test/c.ts" })
+    -- 複数指定と {a,b}
+    eq(files("!*test*!*.d.ts"), { "Test.ts", "a.ts", "test/c.ts" })
+    eq(files("!*.{test,d}.ts"), { "Test.ts", "a.ts", "test/c.ts" })
+    -- `/` あり: パス全体に一致
+    eq(files("!*/test/*"), { "Test.ts", "a.test.ts", "a.ts", "b.d.ts" })
+    -- 空の除外は無視する
+    eq(#files("!"), 5)
+  end,
+
+  ["build_user_content: path exclude covers a leading relative directory"] = function()
+    local dir = temp_dir()
+    vim.fn.mkdir(dir .. "/node_modules", "p")
+    write_file(dir .. "/node_modules/x.ts", "X")
+    write_file(dir .. "/a.ts", "A")
+    local cwd = vim.fn.getcwd()
+    vim.cmd.cd(vim.fn.fnameescape(dir))
+    local ok, content = pcall(context.build_user_content, "@file:**/*.ts!*/node_modules/*", {})
+    vim.cmd.cd(vim.fn.fnameescape(cwd))
+    assert(ok, content)
+    assert(content:find(":a.ts", 1, true), content)
+    assert(content:find("x.ts", 1, true) == nil, content)
+  end,
+
+  ["build_user_content: ! inside a character class is not an exclude"] = function()
+    local dir = temp_dir()
+    for _, name in ipairs({ "!1.txt", "a1.txt", "b1.txt", "b2.txt" }) do
+      write_file(dir .. "/" .. name, "x")
+    end
+    -- `[!b]` は Neovim の glob() と同じく「`!` か `b`」。否定は `[^b]`。
+    local content = context.build_user_content("@file:" .. dir .. "/*.txt![!b]*", {})
+    assert(content:find("/a1.txt\n", 1, true), content)
+    assert(content:find("/!1.txt\n", 1, true) == nil, content)
+    assert(content:find("/b1.txt\n", 1, true) == nil, content)
+    content = context.build_user_content("@file:" .. dir .. "/*.txt![^b]*!*2*", {})
+    assert(content:find("/b1.txt\n", 1, true), content)
+    assert(content:find("/a1.txt\n", 1, true) == nil, content)
+    assert(content:find("/b2.txt\n", 1, true) == nil, content)
+  end,
+
+  ["build_user_content: excluded files do not count toward the limit"] = function()
+    local dir = temp_dir()
+    for _, name in ipairs({ "1.test.ts", "2.ts", "3.ts" }) do write_file(dir .. "/" .. name, "x") end
+    local opts = { file_glob = { max_files = 2 } }
+    local content = context.build_user_content("@file:" .. dir .. "/*.ts!*test*", {}, nil, opts)
+    assert(content:find("/3.ts\n", 1, true), content)
+    assert(content:find("[truncated:", 1, true) == nil, content)
+  end,
+
+  ["build_user_content: glob exclude errors are reported"] = function()
+    local dir = temp_dir()
+    write_file(dir .. "/a.ts", "A")
+    local all = "@file:" .. dir .. "/*.ts!*"
+    local content = context.build_user_content(all, {})
+    assert(content:find("[Error: no files match: " .. dir .. "/*.ts!*]", 1, true), content)
+    content = context.build_user_content("@file:" .. dir .. "/*.ts!{a", {})
+    assert(content:find("[Error: invalid exclude pattern: {a]", 1, true), content)
+  end,
+
+  ["build_user_content: existing file names containing ! are read as is"] = function()
+    local dir = temp_dir()
+    write_file(dir .. "/a!b.txt", "PLAIN")
+    write_file(dir .. "/[x]!b.txt", "BRACKET")
+    assert(context.build_user_content("@file:" .. dir .. "/a!b.txt", {}):find("PLAIN", 1, true))
+    assert(context.build_user_content("@file:" .. dir .. "/[x]!b.txt", {}):find("BRACKET", 1, true))
+  end,
+
   ["build_user_content: glob with no matches yields an error marker"] = function()
     local pattern = "/nonexistent-" .. vim.fn.tempname() .. "/*.xyz"
     local content = context.build_user_content("@file:" .. pattern, {})

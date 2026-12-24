@@ -226,7 +226,7 @@ require('ai-chat').setup({
 | `@buf` | チャットを開く直前にフォーカスしていたバッファ全体 | 可 |
 | `@bufs` | 開いているバッファをすべて渡す（`nofile` 系・チャット自身・不可視バッファは除外。未ロードの listed バッファはディスクから読む） | 可 |
 | `@sel` | 直前のビジュアル選択範囲（`<leader>ac` をビジュアルモードで押したときに記録。その場合は `@sel` を入力に自動付与） | 可 |
-| `@file:<path>` | 指定ファイルの内容。`*` `?` `[...]` `{...}` を含み、かつ同名の実在ファイルが無い場合は glob 展開（[file-glob-spec.md](file-glob-spec.md)） | 可 |
+| `@file:<path>` | 指定ファイルの内容。`*` `?` `[...]` `{...}` を含み、かつ同名の実在ファイルが無い場合は glob 展開。`!<除外パターン>` を続けると一致したファイルから外す（[file-glob-spec.md](file-glob-spec.md)） | 可 |
 | `@tree` / `@tree:<dir>` | 作業ディレクトリ（または cwd 相対のサブディレクトリ）配下のファイル一覧（[tree-grep-context-spec.md](tree-grep-context-spec.md)） | 可 |
 | `@grep:<pattern>` | 作業ディレクトリを POSIX 拡張正規表現で検索した結果（同上。パターンに空白は含められない） | 可 |
 | `@diag` | チャットを開く直前のバッファの diagnostics（Neovim 標準、無ければ coc.nvim。無ければ `(no diagnostics)`） | 可 |
@@ -239,7 +239,7 @@ require('ai-chat').setup({
 
 ### 各タイプの要点
 
-- **`@file:`**：単一パスは `vim.fn.expand` + `readfile`。読めなければ `[Error reading file: <path>]`。glob は `vim.fn.glob()` で展開し、ディレクトリを除いたファイルをパス昇順に連結する。既定で最大 20 ファイル / 合計 200 KB（`setup()` の `context.file_glob` で変更可）で、超過分は `[truncated: N file(s) omitted]`。一致なしは `[Error: no files match: <pattern>]`。
+- **`@file:`**：単一パスは `vim.fn.expand` + `readfile`。読めなければ `[Error reading file: <path>]`。glob は `vim.fn.glob()` で展開し、ディレクトリを除いたファイルをパス昇順に連結する。`@file:src/**/*.ts!*test*` のように `!` で除外を足せる（複数可。`/` なしはファイル名、`/` ありはパス全体と比較。上限の計算より先に外す）。既定で最大 20 ファイル / 合計 200 KB（`setup()` の `context.file_glob` で変更可）で、超過分は `[truncated: N file(s) omitted]`。一致なしは `[Error: no files match: <pattern>]`。
 - **`@tree` / `@tree:<dir>`**：1 行 1 パスのフラットな一覧（パス昇順）。git 管理下なら `git ls-files -co --exclude-standard`、管理外なら `readdir` の再帰走査（`.git` / `node_modules` 除外）。上限 2,000 エントリ / 100 KB（`[truncated: N entries omitted]`）。0 件は `(no files)`。
 - **`@grep:<pattern>`**：git 管理下なら `git grep -n -E`、失敗時・管理外は `grep -rnE`（`.git` / `node_modules` 除外）。出力は `path:line:text`。上限 500 行 / 100 KB（`[truncated: output limit reached]`）。0 件は `(no matches)`、検索失敗は `[Error running search: <pattern>]`。
 - **`@tree` / `@grep:` の共通**：10 秒（git 判定を含む総予算）で打ち切り、部分結果の末尾に `[timeout after 10s]`。展開結果は出力ペインにも `─── <token>` … `───` で表示する。
