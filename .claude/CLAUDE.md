@@ -55,10 +55,11 @@ Neovim 上で動作する AI チャットプラグイン。**Lua（UI／Neovim �
 | `default-stickies-spec.md` | プロジェクト既定スティッキー（`<cwd>/.ai-chat/stickies.yaml` のサブセット YAML・トークン検証・trust・警告・セッション初期値） |
 | `hooks-spec.md` | 通常チャットの `UserPromptSubmit` / `Stop` フック（`.claude/settings.json` の公式ネスト形式・trust・失敗時継続・`Stop` の 1 回再送） |
 | `hide-restore-spec.md` | チャットの非表示（ウィンドウのみ閉じ、バッファ・セッション・実行中ジョブを保持）と復元（既存バッファを再アタッチ）、`/quit` による破棄、非表示中の完了通知 |
+| `help-health-spec.md` | `:help ai-chat`（`doc/ai-chat.txt`）と `:checkhealth ai-chat`（Neovim / Deno のバージョン・`providers`・API キーの有無） |
 
 ## リポジトリ構成と開発コマンド
 
-- ディレクトリ構成：`plugin/ai-chat.lua` / `lua/ai-chat/{init,chat,claude_md,commands,completion,context,diff,hooks,job,skills,stickies,workflow}.lua` / `deno/{main,api}.ts`。
+- ディレクトリ構成：`plugin/ai-chat.lua` / `lua/ai-chat/{init,chat,claude_md,commands,completion,context,diff,health,hooks,job,skills,stickies,workflow}.lua` / `deno/{main,api}.ts` / `doc/ai-chat.txt`（コマンドや設定項目を足したらここにも書く）。
 - Deno 側のタスクは `deno/deno.json` に定義されている（`run` / `fmt` / `lint` / `test`）。
 - Lua 側のテストは `test/lua/` の自前ランナーで実行する（リポジトリルートで `nvim --headless -u NONE -l test/lua/run.lua`。テストは `test/lua/*_test.lua`、外部プラグイン依存なし）。
 - Lua 側のリントは未導入。導入する際はこの CLAUDE.md にも追記すること。

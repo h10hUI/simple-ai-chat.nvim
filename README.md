@@ -28,6 +28,8 @@ script spawned per request via `jobstart()`. No Neovim plugin dependencies.
 - `ANTHROPIC_API_KEY` environment variable
 - API key environment variable for each additional provider (e.g. `DEEPSEEK_API_KEY`), if used
 
+Run `:checkhealth ai-chat` to check them.
+
 ## Installation
 
 With [lazy.nvim](https://github.com/folke/lazy.nvim):
@@ -461,6 +463,7 @@ Neovim (Lua)
   ├── Hooks                (lua/ai-chat/hooks.lua)
   ├── Workflows            (lua/ai-chat/workflow.lua)
   ├── Diff & apply         (lua/ai-chat/diff.lua)
+  ├── Health check         (lua/ai-chat/health.lua)
   └── jobstart() → Deno    (lua/ai-chat/job.lua)
           │ stdin:  JSON { model, system, messages, max_tokens }
           │ stdout: text deltas + "\n[DONE]\n"
@@ -481,6 +484,7 @@ cd deno && deno task fmt && deno task lint
 
 ## Documentation
 
+- `:help ai-chat` inside Neovim ([doc/ai-chat.txt](doc/ai-chat.txt))
 - [Full specification](.claude/docs/overview.md)
 - Per-feature specs: [.claude/docs/](.claude/docs/)
 

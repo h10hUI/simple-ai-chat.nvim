@@ -66,6 +66,9 @@ lua/
     hooks.lua          # .claude/settings.json のフック実行（UserPromptSubmit / Stop）
     skills.lua         # スキルの探索・索引・本文読み込み
     workflow.lua       # /workflow の実行
+    health.lua         # :checkhealth ai-chat（環境の確認）
+doc/
+  ai-chat.txt          # :help ai-chat
 deno/
   main.ts              # Deno エントリポイント
   api.ts               # Anthropic API クライアント
@@ -609,6 +612,7 @@ stderr にエラーメッセージを書き出し、非ゼロで終了する。L
 | プロジェクト既定スティッキー | [default-stickies-spec.md](default-stickies-spec.md) |
 | フック（`UserPromptSubmit` / `Stop`） | [hooks-spec.md](hooks-spec.md) |
 | チャットの非表示と復元（hide/restore） | [hide-restore-spec.md](hide-restore-spec.md) |
+| `:help` / `:checkhealth` | [help-health-spec.md](help-health-spec.md) |
 
 ---
 
