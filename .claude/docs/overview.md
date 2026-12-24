@@ -201,6 +201,12 @@ require('ai-chat').setup({
     input_height = 5,          -- 入力ペインの高さ（行）
     side = "left",             -- チャットウィンドウの位置
   },
+  context = {
+    file_glob = {              -- @file: の glob 展開の上限（file-glob-spec.md）
+      max_files = 20,          -- 最大ファイル数
+      max_bytes = 200000,      -- 内容の合計バイト数
+    },
+  },
   providers = {},              -- モデル名ごとの接続先（deepseek-provider-spec.md）
   workflows = {},              -- /workflow の定義（workflow-spec.md）
   deno_script = nil,           -- nil の場合、プラグインディレクトリの deno/main.ts を使用
@@ -233,7 +239,7 @@ require('ai-chat').setup({
 
 ### 各タイプの要点
 
-- **`@file:`**：単一パスは `vim.fn.expand` + `readfile`。読めなければ `[Error reading file: <path>]`。glob は `vim.fn.glob()` で展開し、ディレクトリを除いたファイルをパス昇順に連結する。最大 20 ファイル / 合計 200 KB で、超過分は `[truncated: N file(s) omitted]`。一致なしは `[Error: no files match: <pattern>]`。
+- **`@file:`**：単一パスは `vim.fn.expand` + `readfile`。読めなければ `[Error reading file: <path>]`。glob は `vim.fn.glob()` で展開し、ディレクトリを除いたファイルをパス昇順に連結する。既定で最大 20 ファイル / 合計 200 KB（`setup()` の `context.file_glob` で変更可）で、超過分は `[truncated: N file(s) omitted]`。一致なしは `[Error: no files match: <pattern>]`。
 - **`@tree` / `@tree:<dir>`**：1 行 1 パスのフラットな一覧（パス昇順）。git 管理下なら `git ls-files -co --exclude-standard`、管理外なら `readdir` の再帰走査（`.git` / `node_modules` 除外）。上限 2,000 エントリ / 100 KB（`[truncated: N entries omitted]`）。0 件は `(no files)`。
 - **`@grep:<pattern>`**：git 管理下なら `git grep -n -E`、失敗時・管理外は `grep -rnE`（`.git` / `node_modules` 除外）。出力は `path:line:text`。上限 500 行 / 100 KB（`[truncated: output limit reached]`）。0 件は `(no matches)`、検索失敗は `[Error running search: <pattern>]`。
 - **`@tree` / `@grep:` の共通**：10 秒（git 判定を含む総予算）で打ち切り、部分結果の末尾に `[timeout after 10s]`。展開結果は出力ペインにも `─── <token>` … `───` で表示する。

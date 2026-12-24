@@ -13,12 +13,44 @@ local default_opts = {
     input_height = 5,
     side = "left",
   },
+  context = {
+    -- @file: の glob 展開の上限（単一パスの @file: には適用しない）
+    file_glob = {
+      max_files = 20,
+      max_bytes = 200000,
+    },
+  },
 }
 
 M.opts = vim.deepcopy(default_opts)
 
+local function warn_invalid(name)
+  vim.notify(name .. " is invalid; using the default", vim.log.levels.WARN, { title = "ai-chat" })
+end
+
+-- 不正な上限値は警告して既定値に戻す。送信時の比較エラーや、全ファイルの省略を防ぐ。
+local function normalize_context(opts)
+  local defaults = default_opts.context.file_glob
+  if type(opts.context) ~= "table" then
+    warn_invalid("context")
+    opts.context = vim.deepcopy(default_opts.context)
+  elseif type(opts.context.file_glob) ~= "table" then
+    warn_invalid("context.file_glob")
+    opts.context.file_glob = vim.deepcopy(defaults)
+  end
+  local limits = opts.context.file_glob
+  for _, key in ipairs({ "max_files", "max_bytes" }) do
+    local value = limits[key]
+    if type(value) ~= "number" or not (value >= 1) then
+      warn_invalid("context.file_glob." .. key)
+      limits[key] = defaults[key]
+    end
+  end
+end
+
 function M.setup(user_opts)
   M.opts = vim.tbl_deep_extend("force", default_opts, user_opts or {})
+  normalize_context(M.opts)
 end
 
 local function resolve_deno_script()

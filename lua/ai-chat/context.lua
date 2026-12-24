@@ -5,6 +5,7 @@ local skills = require("ai-chat.skills")
 local SEVERITY_NAME = { "ERROR", "WARN", "INFO", "HINT" }
 
 -- 探索系トークンの上限。Gherkin の値を正とする。
+-- glob の上限は setup() の context.file_glob で変更できる。ここは未指定時の既定値。
 local FILE_GLOB_MAX_FILES = 20
 local FILE_GLOB_MAX_BYTES = 200000
 local TREE_MAX_ENTRIES = 2000
@@ -149,7 +150,10 @@ local function has_glob_chars(path)
   return path:find("[*?%[%]{}]") ~= nil
 end
 
-local function context_file_glob(pattern)
+local function context_file_glob(pattern, limits)
+  limits = limits or {}
+  local max_files = limits.max_files or FILE_GLOB_MAX_FILES
+  local max_bytes = limits.max_bytes or FILE_GLOB_MAX_BYTES
   -- `~` と `$ENV` は vim.fn.glob が展開する。シェルは使わない。
   local matches = vim.fn.glob(pattern, false, true)
   local files = {}
@@ -175,7 +179,7 @@ local function context_file_glob(pattern)
       body = table.concat(lines, "\n")
     end
     local size = #body
-    if included < FILE_GLOB_MAX_FILES and total + size <= FILE_GLOB_MAX_BYTES then
+    if included + 1 <= max_files and total + size <= max_bytes then
       table.insert(blocks, file_fence(path, body))
       total = total + size
       included = included + 1
@@ -660,7 +664,8 @@ local function display_block(key, body)
   return "─── " .. key .. "\n" .. body .. "\n───"
 end
 
-function M.build_user_content(prompt, state, deps)
+-- context_opts は setup() の context（省略時は既定の上限を使う）。
+function M.build_user_content(prompt, state, deps, context_opts)
   local tokens = extract_tokens(prompt)
   if #tokens == 0 then return prompt, {} end
   deps = deps or M.default_deps()
@@ -680,7 +685,7 @@ function M.build_user_content(prompt, state, deps)
     elseif t.kind == "file" then
       -- `[id].tsx` のように glob 文字を含む実在パスは単一ファイルとして読む。
       if has_glob_chars(t.arg) and vim.fn.filereadable(vim.fn.expand(t.arg)) == 0 then
-        body = context_file_glob(t.arg)
+        body = context_file_glob(t.arg, context_opts and context_opts.file_glob)
       else
         body = context_file(t.arg)
       end

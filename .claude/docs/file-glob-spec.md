@@ -32,7 +32,19 @@
 
 ### 上限
 
-- 最大 20 ファイル、内容の合計 200 KB（200,000 バイト）。
+- 既定は最大 20 ファイル、内容の合計 200 KB（200,000 バイト）。
+- `setup()` の `context.file_glob` で変更できる。片方だけ指定した場合、もう片方は既定値のまま。
+
+```lua
+require("ai-chat").setup({
+  context = {
+    file_glob = { max_files = 50, max_bytes = 500000 },
+  },
+})
+```
+
+- 値は 1 以上の数値。それ以外（負数・0・文字列など）は `setup()` 時に WARN の `vim.notify` を出し、その項目だけ既定値に戻す。`context` や `file_glob` がテーブルでない場合も同様に警告して既定値に戻す。
+- 設定は通常送信・`/retry <text>`・`/workflow` の開始時の展開に共通で効く。
 - パス昇順に見て、上限に収まるファイルだけを丸ごと採用する。途中で切れたファイルは出力に含めない。
 - 最初に収まらなくなったファイル以降を省略し、末尾に `[truncated: N file(s) omitted]` を付ける（N は省略したファイル数）。
 - 1 ファイルだけで上限を超える場合も、そのファイルは出力せず、残件数をマーカーに出す。
@@ -49,12 +61,16 @@
 
 | ファイル | 変更内容 |
 | --- | --- |
-| `lua/ai-chat/context.lua` | `has_glob_chars`、`context_file_glob` を追加し、`build_user_content` の `file` 分岐で glob の有無を切り替える。上限値（20 ファイル / 200 KB）を定数化する。 |
+| `lua/ai-chat/context.lua` | `has_glob_chars`、`context_file_glob` を追加し、`build_user_content` の `file` 分岐で glob の有無を切り替える。既定の上限値（20 ファイル / 200 KB）を定数化し、第 4 引数 `context_opts` の `file_glob` があればそれを優先する。 |
+| `lua/ai-chat/init.lua` | 既定値 `context.file_glob` を追加し、`setup()` で不正な値を警告して既定値に戻す。 |
+| `lua/ai-chat/chat.lua` | `build_user_content` の呼び出し 3 か所（通常送信・`/retry <text>`・`/workflow`）で `opts.context` を渡す。 |
 | `lua/ai-chat/completion.lua` | 変更なし。`@file:` の補完は従来のまま。 |
-| `test/lua/context_test.lua` | glob のソート・ディレクトリ除外・一致なし・件数上限・バイト上限・単一パス維持を検証する。 |
+| `test/lua/context_test.lua` | glob のソート・ディレクトリ除外・一致なし・件数上限・バイト上限・設定した上限・単一パス維持を検証する。 |
+| `test/lua/init_test.lua` | 上限の既定値・部分的な上書き・不正な値の警告と既定値への復帰を検証する。 |
+| `test/lua/chat_test.lua` | 通常送信・`/retry <text>`・`/workflow` に設定した上限が届くことを検証する。 |
 
 - glob の展開はプロンプト送信時（`build_user_content` 内）に同期的に行う。
-- 上限値と記号はこの仕様を正とし、実装では定数にする。
+- 上限の既定値と記号はこの仕様を正とし、実装では定数にする。
 
 ### テスト
 
@@ -71,4 +87,5 @@
 - 並び順はパス昇順。入力順や更新時刻は使わない。
 - 上限はファイル単位で丸ごと。1 ファイルの途中で切ることはしない。
 - 最初に上限を超えたファイル以降をまとめて省略し、`N` は省略件数とする。
+- 設定で変更できるのは glob の上限だけ。`@tree` / `@grep:` / `@cmd:` の上限は固定のままとする。
 - glob 記号を含まないパスは、上限も含めて従来動作を一切変えない。

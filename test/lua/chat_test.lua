@@ -426,6 +426,34 @@ return {
     deliver("a2")
   end,
 
+  ["configured glob limits reach send, retry text and workflow"] = function()
+    open()
+    local dir = vim.fn.tempname()
+    vim.fn.mkdir(dir, "p")
+    for _, name in ipairs({ "a", "b" }) do
+      vim.fn.writefile({ name }, dir .. "/" .. name .. ".txt")
+    end
+    local token = "@file:" .. dir .. "/*.txt"
+    local limits = { context = { file_glob = { max_files = 1 } } }
+    local opts = vim.tbl_extend("force", OPTS, limits)
+    local function assert_limited()
+      local messages = last_payload().messages
+      local content = messages[#messages].content
+      assert(content:find("[truncated: 1 file(s) omitted]", 1, true), content)
+    end
+
+    vim.api.nvim_buf_set_lines(input_buf(), 0, -1, false, { token })
+    chat.send(opts)
+    assert_limited()
+    deliver("a1")
+    chat.retry(opts, token .. " edited")
+    assert_limited()
+    deliver("a2")
+    chat.run_workflow(vim.tbl_extend("force", workflow_opts({ w = W_ONCE }), limits), "w " .. token)
+    assert_limited()
+    deliver("a3")
+  end,
+
   ["send re-expands sticky @tree on each request"] = function()
     open()
     local ctx_mod = require("ai-chat.context")

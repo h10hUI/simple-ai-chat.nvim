@@ -901,7 +901,7 @@ function M.send(opts)
 
   local effective_prompt = apply_stickies(prompt)
   local model = current_model(opts)
-  local user_content, display_blocks = context.build_user_content(effective_prompt, state)
+  local user_content, display_blocks = context.build_user_content(effective_prompt, state, nil, opts.context)
 
   local hook_display = nil
   if loaded.status == "valid" then
@@ -980,7 +980,7 @@ function M.retry(opts, full_rest)
     display_prompt = text
     state.last_prompt = text
     local user_content
-    user_content, display_blocks = context.build_user_content(apply_stickies(text), state)
+    user_content, display_blocks = context.build_user_content(apply_stickies(text), state, nil, opts.context)
     table.insert(state.messages, { role = "user", content = user_content })
   else
     -- 保存済みの user content をそのまま再送する。@cmd の再実行や @ の再展開はしない。
@@ -1073,7 +1073,7 @@ function M.run_workflow(opts, full_rest)
   end
 
   -- @ コンテキスト（@cmd / @tree / @grep を含む）とスティッキーは開始時に 1 回だけ展開する
-  local task_content, display_blocks = context.build_user_content(apply_stickies(task), state)
+  local task_content, display_blocks = context.build_user_content(apply_stickies(task), state, nil, opts.context)
   output_append(user_lines(task, display_blocks))
 
   local run = { cancelled = false }
