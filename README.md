@@ -59,6 +59,13 @@ require("ai-chat").setup({
     input_height = 5,          -- input pane height (lines)
     side = "left",
   },
+  context = {
+    -- Limits for @file: globs (a single @file:<path> is not limited)
+    file_glob = {
+      max_files = 20,
+      max_bytes = 200000,      -- total size in bytes
+    },
+  },
   -- Route models to other Anthropic-compatible endpoints (see Providers)
   providers = {
     -- { match = "^deepseek", base_url = "https://api.deepseek.com/anthropic", api_key_env = "DEEPSEEK_API_KEY" },
@@ -170,7 +177,7 @@ Reference `@` tokens in your prompt; they are expanded into the message.
 | `@buf` | The buffer focused before opening chat | ✓ |
 | `@bufs` | All loaded regular buffers | ✓ |
 | `@sel` | Last visual selection (auto-set when opened from visual mode) | ✓ |
-| `@file:<path>` | File contents. With `*` `?` `[...]` `{...}`: glob (files only, 20 files / 200 KB max) | ✓ |
+| `@file:<path>` | File contents. With `*` `?` `[...]` `{...}`: glob (files only, 20 files / 200 KB max by default) | ✓ |
 | `@tree` / `@tree:<dir>` | File list of the working directory or a subdirectory (git-aware) | ✓ |
 | `@grep:<pattern>` | Search results (POSIX extended regex; no spaces in the pattern) | ✓ |
 | `@diag` | LSP diagnostics of the original buffer (builtin LSP + coc.nvim) | ✓ |
@@ -190,6 +197,8 @@ Reference `@` tokens in your prompt; they are expanded into the message.
   also shown in the output pane.
 - `@cmd`, `@tree` and `@grep:` stop after 10 seconds (`[timeout after 10s]`).
   Output limits: `@cmd` 100 KB, `@tree` 2,000 entries / 100 KB, `@grep:` 500 lines / 100 KB.
+- The `@file:` glob limits can be changed with `context.file_glob` in `setup()`.
+  Values must be numbers of 1 or more; invalid values show a warning and fall back to the default.
 - `@cmd` cannot be pinned (it would re-run on every send).
 - The AI never runs commands or explores the filesystem itself. It asks you to
   include `` @cmd:`...` ``, `@tree` or `@grep:` when it needs that information.

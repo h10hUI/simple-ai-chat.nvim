@@ -209,6 +209,28 @@ return {
     assert(content:find("21.txt", 1, true) == nil, content)
   end,
 
+  ["build_user_content: glob uses the configured file count limit"] = function()
+    local dir = temp_dir()
+    for i = 1, 3 do write_file(dir .. "/" .. i .. ".txt", "x") end
+    local opts = { file_glob = { max_files = 2 } }
+    local content = context.build_user_content("@file:" .. dir .. "/*.txt", {}, nil, opts)
+    assert(content:find(dir .. "/2.txt", 1, true), content)
+    assert(content:find(dir .. "/3.txt", 1, true) == nil, content)
+    assert(content:find("[truncated: 1 file(s) omitted]", 1, true), content)
+  end,
+
+  ["build_user_content: glob uses the configured byte limit"] = function()
+    local dir = temp_dir()
+    write_file(dir .. "/a.txt", string.rep("x", 150000))
+    write_file(dir .. "/b.txt", string.rep("y", 150000))
+    local prompt = "@file:" .. dir .. "/*.txt"
+    local raised = context.build_user_content(prompt, {}, nil, { file_glob = { max_bytes = 300000 } })
+    assert(raised:find(dir .. "/b.txt", 1, true))
+    assert(raised:find("[truncated:", 1, true) == nil)
+    local lowered = context.build_user_content(prompt, {}, nil, { file_glob = { max_bytes = 149999 } })
+    assert(lowered:find("[truncated: 2 file(s) omitted]", 1, true), lowered)
+  end,
+
   ["build_user_content: glob expands $ENV in one context block"] = function()
     local dir = temp_dir()
     write_file(dir .. "/a.txt", "A")
