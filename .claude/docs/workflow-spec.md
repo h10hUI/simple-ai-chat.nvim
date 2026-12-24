@@ -143,7 +143,7 @@ workflows = {
 - workflow 共通の注意書き：`BASE_SYSTEM` は情報不足のときにユーザーへ `` @cmd:`...` `` / `@tree` / `@grep:` の実行・展開を依頼するよう AI に指示しているが、workflow の途中ではそれを受け取る人がいない。そこで各 step の `system` の末尾に「この workflow 中はコマンドを実行できず、実行の依頼もしない。与えられた情報だけで判断し、足りない情報があれば出力にその旨を明記する」という指示を自動で追加する。必要なコマンド出力や探索結果は、ユーザーが task に `@cmd` / `@tree` / `@grep:` で先に含めておく。
 - `@` コンテキスト（`@buf` / `@file` / `@cmd` / `@tree` / `@grep:` など）は `/workflow` 実行時に**1 回だけ**展開して `{task}` に埋め込む。`@cmd` / `@tree` / `@grep:` が step ごとに再実行されることはない。スティッキーも開始時に 1 回だけ付与する。
 - step の実行中は通常のチャット送信と二重の `/workflow` を拒否する（`state.job_id` と同様のガード）。
-- `<C-c>`（`stop_job`）で実行中の step を停止し、workflow 全体を中断する。
+- `<C-c>`（`stop_job`）で実行中の step を停止し、workflow 全体を中断する。開始前の `@` の展開中に押した場合は、workflow を開始しない（[async-context-spec.md](async-context-spec.md)）。
 - 実行 step 数が `max_steps` に達したら `ABORT` する。
 - 終了（`COMPLETE` / `ABORT`）は 1 本の経路に集約する。終了時は必ず、実行結果・理由・最後に実行した rules step のマーカー・適用候補・経過時間・累積 usage をまとめたサマリを出し、HUD を確定し、復帰状態を更新し、適用候補があれば自動 diff を開く。
 - 実行の真実は Lua 側の状態（`state.hud` / `state.resume`）が持ち、表示（winbar）はその写像にすぎない。出力ペインが隠れていても状態は保持し、再表示時に HUD を復元する。

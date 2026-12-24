@@ -51,6 +51,11 @@ local function flush()
   for _ = 1, 20 do vim.wait(5) end
 end
 
+-- 非同期の展開が終わり、リクエストが出るまで待つ。
+local function wait_request()
+  assert(vim.wait(5000, function() return pending ~= nil end, 5), "no request was sent")
+end
+
 local function reset()
   calls = {}
   pending = nil
@@ -374,6 +379,7 @@ return {
     vim.fn.chdir(dir)
     local ok, err = pcall(function()
       send("@tree list")
+      wait_request()
       assert(out_text():find("─── @tree", 1, true), out_text())
       assert(out_text():find("shown.txt", 1, true), out_text())
       deliver("ok")
@@ -855,6 +861,7 @@ return {
     vim.fn.chdir(dir)
     local ok, err = pcall(function()
       chat.run_workflow(workflow_opts({ w = W_ONCE }), "w @tree go")
+      wait_request()
       local first = calls[1].req.payload.messages[1].content
       assert(first:find("<context @tree>", 1, true), first)
       assert(first:find("exists.txt", 1, true), first)
@@ -2192,6 +2199,7 @@ return {
         local old_in, old_out = input_buf(), find_buf("ai-chat")
         local by_ft = { ["ai-chat-input"] = old_in, ["ai-chat"] = old_out }
         send("second")
+        wait_request()
         local rec = pending
         assert(rec, case.name .. ": pending request missing")
         pending = nil
@@ -2688,5 +2696,88 @@ return {
     eq(input_buf(), in_buf)
     eq(find_buf("ai-chat"), out_buf)
     assert(out_text():find("hi", 1, true), out_text())
+  end,
+
+  ["expanding: shows the prompt first and ignores other requests until done"] = function()
+    open()
+    send("hello")
+    deliver("hi")
+    send("@cmd:`sleep 0.2; echo result` go")
+    eq(#calls, 1)
+    assert(out_text():find("sleep 0.2; echo result` go", 1, true), out_text())
+
+    send("another")
+    eq(input_text(), "another")
+    chat.retry(OPTS)
+    chat.compact(OPTS)
+    chat.run_workflow(workflow_opts({ w = W_ONCE }), "w other")
+    eq(#calls, 1)
+
+    wait_request()
+    eq(#calls, 2)
+    local msgs = last_payload().messages
+    eq(#msgs, 3)
+    assert(msgs[3].content:find("result", 1, true), msgs[3].content)
+    assert(out_text():find("─── %$ sleep.-result\n───\n\n%*%*test%-model%*%*:"), out_text())
+    deliver("done")
+    send("next")
+    eq(#calls, 3)
+    deliver("ok")
+  end,
+
+  ["expanding: stop_job cancels without sending, and history is kept"] = function()
+    open()
+    send("hello")
+    deliver("hi")
+    send("@cmd:`sleep 0.2` go")
+    chat.stop_job()
+    chat.stop_job()
+    local _, count = out_text():gsub("%[cancelled%]", "")
+    eq(count, 1)
+    chat.retry(OPTS, "@cmd:`sleep 0.2` edited")
+    chat.stop_job()
+    vim.wait(300)
+    eq(#calls, 1)
+
+    chat.retry(OPTS)
+    eq(#calls, 2)
+    eq(last_payload().messages, { { role = "user", content = "hello" } })
+    assert(out_text():find("(retry):\n\nhello", 1, true) or out_text():find("%(retry%)%*%*:\n\nhello"), out_text())
+    deliver("again")
+  end,
+
+  ["expanding: continues while hidden and is dropped with the session"] = function()
+    open()
+    send("@cmd:`sleep 0.1; echo hidden` go")
+    chat.close()
+    wait_request()
+    assert(last_payload().messages[1].content:find("hidden", 1, true), "content missing")
+    deliver("ok")
+
+    open()
+    send("@cmd:`sleep 0.1` go")
+    open()
+    vim.wait(300)
+    eq(#calls, 0)
+    assert(not out_text():find("[cancelled]", 1, true), out_text())
+    send("fresh")
+    eq(#calls, 1)
+    deliver("ok")
+  end,
+
+  ["expanding: cancelling a new workflow keeps the aborted one resumable"] = function()
+    open()
+    local opts = workflow_opts({ w = W_COMPLETE })
+    chat.run_workflow(opts, "w first")
+    deliver("A-out")
+    deliver("no marker")
+    chat.run_workflow(opts, "w @cmd:`sleep 0.2` second")
+    chat.resume_workflow(opts)
+    eq(#calls, 2)
+    chat.stop_job()
+    chat.resume_workflow(opts)
+    eq(#calls, 3)
+    assert(last_payload().messages[1].content:find("B A-out", 1, true), "wrong step")
+    deliver("ok\n[APPROVE]")
   end,
 }

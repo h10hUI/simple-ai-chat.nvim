@@ -17,6 +17,7 @@ local GREP_MAX_BYTES = 100000
 local GREP_COLLECT_MAX_LINES = GREP_MAX_LINES + 1
 local GREP_COLLECT_MAX_BYTES = GREP_MAX_BYTES + 4096
 local SEARCH_TIMEOUT_MS = 10000
+local WALK_SLICE_MS = 20
 
 local function buf_path(buf)
   local path = vim.api.nvim_buf_get_name(buf)
@@ -262,31 +263,128 @@ end
 local CMD_TIMEOUT_MS = 10000
 local CMD_MAX_BYTES = 100000
 
-local function context_cmd(command)
-  local chunks = {}
-  local function collect(_, data)
-    if data then table.insert(chunks, table.concat(data, "\n")) end
+local function close_timer(timer)
+  if not timer:is_closing() then
+    timer:stop()
+    timer:close()
   end
-  local ok, job_id = pcall(vim.fn.jobstart, { "sh", "-c", command }, {
-    stdout_buffered = true,
-    stderr_buffered = true,
-    on_stdout = collect,
-    on_stderr = collect,
+end
+
+-- argv を非同期で実行する。終了・タイムアウトのどちらかで on_finish(code, timed_out) を
+-- 1 回だけ呼び、以降の出力は捨てる。戻り値の stop(code) は、その場で停止して完了させる。
+-- code を渡さなければ on_finish を呼ばずに止める。起動できなければ nil を返す。
+local function run_process(argv, opts)
+  local finished = false
+  local job_id, timer
+
+  local function finish(code, timed_out)
+    if finished then return end
+    finished = true
+    if timer then close_timer(timer) end
+    if code then opts.on_finish(code, timed_out) end
+  end
+
+  local function forward(callback)
+    return function(_, data)
+      if not finished and data then callback(data) end
+    end
+  end
+
+  local ok, id = pcall(vim.fn.jobstart, argv, {
+    cwd = opts.cwd,
+    on_stdout = forward(opts.on_stdout),
+    on_stderr = forward(opts.on_stderr or function() end),
+    on_exit = function(_, code) finish(code, false) end,
   })
-  if not ok or job_id <= 0 then
+  if not ok or id <= 0 then return nil end
+  job_id = id
+
+  local function stop(code, timed_out)
+    if finished then return end
+    pcall(vim.fn.jobstop, job_id)
+    finish(code, timed_out)
+  end
+  timer = vim.defer_fn(function() stop(-1, true) end, opts.timeout_ms)
+  return { stop = stop }
+end
+
+-- 以下の await_* はコルーチン内で呼ぶ。中断関数を yield し、完了時に resume で再開される。
+-- （run_async が resume を渡し、キャンセル時に中断関数を呼ぶ）
+local function run_async(fn, on_done)
+  local co = coroutine.create(fn)
+  local cancelled = false
+  local abort = nil
+
+  local function resume(...)
+    if cancelled then return end
+    abort = nil
+    local ok, value, extra = coroutine.resume(co, ...)
+    if not ok then
+      on_done(false, value)
+    elseif coroutine.status(co) == "dead" then
+      on_done(true, value, extra)
+    else
+      abort = value(resume)
+    end
+  end
+  resume()
+
+  return function()
+    if cancelled then return end
+    cancelled = true
+    if abort then abort() end
+  end
+end
+
+-- Lua だけの長い処理の途中で、イベントループに処理を譲る。
+local function await_tick()
+  coroutine.yield(function(resume)
+    local timer = vim.defer_fn(resume, 1)
+    return function() close_timer(timer) end
+  end)
+end
+
+-- 先頭 max バイトまでを保持する収集器。超えたかどうかを呼び出し側が判定できるよう 1 バイト余分に持つ。
+local function byte_collector(max)
+  local chunks, size = {}, 0
+  return {
+    push = function(data)
+      if size > max then return end
+      local text = table.concat(data, "\n"):sub(1, max + 1 - size)
+      size = size + #text
+      table.insert(chunks, text)
+    end,
+    text = function() return table.concat(chunks) end,
+  }
+end
+
+local function context_cmd(command, cwd)
+  local stdout = byte_collector(CMD_MAX_BYTES)
+  local stderr = byte_collector(CMD_MAX_BYTES)
+  local on_finish
+  local process = run_process({ "sh", "-c", command }, {
+    cwd = cwd,
+    timeout_ms = CMD_TIMEOUT_MS,
+    on_stdout = stdout.push,
+    on_stderr = stderr.push,
+    on_finish = function(...) on_finish(...) end,
+  })
+  if not process then
     return "[Error running command: " .. command .. "]"
   end
 
-  local code = vim.fn.jobwait({ job_id }, CMD_TIMEOUT_MS)[1]
+  local code, timed_out = coroutine.yield(function(resume)
+    on_finish = resume
+    return process.stop
+  end)
   local notes = {}
-  if code == -1 then
-    vim.fn.jobstop(job_id)
+  if timed_out then
     table.insert(notes, "[timeout after " .. (CMD_TIMEOUT_MS / 1000) .. "s]")
   elseif code ~= 0 then
     table.insert(notes, "[exit code: " .. code .. "]")
   end
 
-  local out = table.concat(chunks, "")
+  local out = stdout.text() .. stderr.text()
   if #out > CMD_MAX_BYTES then
     out = out:sub(1, CMD_MAX_BYTES)
     table.insert(notes, 1, "[truncated]")
@@ -361,15 +459,16 @@ local function now_ms()
   return (vim.uv or vim.loop).hrtime() / 1e6
 end
 
--- argv を実行して行単位の stdout を返す。タイムアウト時は部分結果を保持する。
+-- argv を実行して行単位の stdout を返す。完了まで待つため、コルーチン内で呼ぶ。タイムアウト時は部分結果を保持する。
 -- limit = { max_lines, max_bytes } が指定されたら、収集が上限に達した時点で
 -- truncated を立ててジョブを停止し、残余の部分行は捨てる（タイムアウトとは区別する）。
-local function default_run(argv, timeout_ms, limit)
+local function default_run(argv, timeout_ms, limit, cwd)
   local lines = {}
   local bytes = 0
   local partial = nil
   local truncated = false
-  local job_id = nil
+  local process = nil
+  local on_finish
 
   -- 完成行と未完成行の保持を同じ上限条件で判定する。+1 は行末の改行分。
   local function over_limit(len)
@@ -380,7 +479,7 @@ local function default_run(argv, timeout_ms, limit)
   local function stop_collection()
     truncated = true
     partial = nil
-    if job_id and job_id > 0 then pcall(vim.fn.jobstop, job_id) end
+    process.stop(-1, false)
   end
 
   local function push_line(line)
@@ -402,8 +501,8 @@ local function default_run(argv, timeout_ms, limit)
     partial = value
   end
 
-  local function on_data(_, data)
-    if truncated or not data then return end
+  local function on_data(data)
+    if truncated then return end
     -- data[1] は直前チャンクの未完行の続き。data[#data] が空でなければ未完行。
     local first = data[1] or ""
     if partial ~= nil then
@@ -433,22 +532,20 @@ local function default_run(argv, timeout_ms, limit)
     end
   end
 
-  local ok, id = pcall(vim.fn.jobstart, argv, {
+  process = run_process(argv, {
+    cwd = cwd,
+    timeout_ms = timeout_ms,
     on_stdout = on_data,
-    on_stderr = function() end,
+    on_finish = function(...) on_finish(...) end,
   })
-  if not ok or id <= 0 then
+  if not process then
     return { failed = true, lines = {} }
   end
-  job_id = id
 
-  local code = vim.fn.jobwait({ job_id }, timeout_ms)[1]
-  -- 上限停止で jobstop した場合も jobwait は -1 を返すため、実タイムアウトと区別する。
-  local timed_out = code == -1 and not truncated
-  if code == -1 then
-    vim.fn.jobstop(job_id)
-    pcall(vim.fn.jobwait, { job_id }, 200)
-  end
+  local code, timed_out = coroutine.yield(function(resume)
+    on_finish = resume
+    return process.stop
+  end)
   if not truncated and partial ~= nil and partial ~= "" then
     table.insert(lines, partial)
   end
@@ -471,7 +568,7 @@ local function run_with_deadline(deps, argv, deadline, limit)
   if remaining <= 0 then
     return { timed_out = true, lines = {}, failed = false }
   end
-  return deps.run(argv, remaining, limit)
+  return deps.run(argv, remaining, limit, deps.cwd)
 end
 
 -- git 管理下かどうか。検出に失敗したら false、検出がタイムアウトしたら timeout を返す。
@@ -491,22 +588,36 @@ end
 
 -- Lua のディレクトリ走査フォールバック。`.git` と `node_modules` を除外し、
 -- ディレクトリ・エントリ単位で期限を確認して、超過したら部分結果を返す。
-local function walk_files(dir, deadline, now)
+-- WALK_SLICE_MS ごとにイベントループへ処理を譲る。読めないディレクトリは飛ばす。
+local function walk_files(dir, deadline, deps)
   local root = dir or "."
   local out = {}
   local timed_out = false
+  local slice_start = nil
+
+  local function absolute(path)
+    if path:sub(1, 1) == "/" then return path end
+    return deps.cwd .. "/" .. path
+  end
 
   local function walk(path)
-    local names = vim.fn.readdir(path)
+    local ok, names = pcall(vim.fn.readdir, absolute(path))
+    if not ok then return end
     table.sort(names)
     for _, name in ipairs(names) do
-      if now() > deadline then
+      local now = deps.now_ms()
+      if now > deadline then
         timed_out = true
         return
       end
+      slice_start = slice_start or now
+      if now - slice_start > WALK_SLICE_MS then
+        await_tick()
+        slice_start = nil
+      end
       if not excluded_path(name) then
         local child = path .. "/" .. name
-        if vim.fn.isdirectory(child) == 1 then
+        if vim.fn.isdirectory(absolute(child)) == 1 then
           walk(child)
           if timed_out then return end
         else
@@ -581,10 +692,10 @@ local function context_tree(dir, deps)
       deps, { "git", "-c", "core.quotePath=false", "ls-files", "-co", "--exclude-standard", "--", target },
       deadline)
     if not result.timed_out and (result.failed or result.code ~= 0) then
-      result = walk_files(dir, deadline, deps.now_ms)
+      result = walk_files(dir, deadline, deps)
     end
   else
-    result = walk_files(dir, deadline, deps.now_ms)
+    result = walk_files(dir, deadline, deps)
   end
   -- Lua 走査の最終エントリ後の超過も、終了時点で判定してマーカーを付ける。
   if not result.timed_out and deps.now_ms() > deadline then
@@ -722,51 +833,99 @@ local function display_block(key, body)
   return "─── " .. key .. "\n" .. body .. "\n───"
 end
 
--- context_opts は setup() の context（省略時は既定の上限を使う）。
-function M.build_user_content(prompt, state, deps, context_opts)
-  local tokens = extract_tokens(prompt)
-  if #tokens == 0 then return prompt, {} end
-  deps = deps or M.default_deps()
+-- 外部コマンドを使わず、その場で終わる展開。
+local function expand_sync(t, state, context_opts)
+  if t.kind == "buf" then return context_buf(state) end
+  if t.kind == "bufs" then return context_bufs(state) end
+  if t.kind == "sel" then return context_sel(state) end
+  if t.kind == "diag" then return context_diag(state) end
+  if t.kind == "skill" then return context_skill(t.arg) end
+  -- `[id].tsx` のように glob 文字を含む実在パスは単一ファイルとして読む。
+  if has_glob_chars(t.arg) and not is_existing_file(t.arg) then
+    return context_file_glob(t.arg, context_opts and context_opts.file_glob)
+  end
+  return context_file(t.arg)
+end
 
-  local blocks = {}
-  local display_blocks = {}
-  for _, t in ipairs(tokens) do
-    local body
-    if t.kind == "buf" then
-      body = context_buf(state)
-    elseif t.kind == "bufs" then
-      body = context_bufs(state)
-    elseif t.kind == "sel" then
-      body = context_sel(state)
-    elseif t.kind == "diag" then
-      body = context_diag(state)
-    elseif t.kind == "file" then
-      -- `[id].tsx` のように glob 文字を含む実在パスは単一ファイルとして読む。
-      if has_glob_chars(t.arg) and not is_existing_file(t.arg) then
-        body = context_file_glob(t.arg, context_opts and context_opts.file_glob)
-      else
-        body = context_file(t.arg)
-      end
-    elseif t.kind == "tree" then
-      body = context_tree(t.arg, deps)
-      table.insert(display_blocks, display_block(t.key, body))
-    elseif t.kind == "grep" then
-      body = context_grep(t.arg, deps)
-      table.insert(display_blocks, display_block(t.key, body))
-    elseif t.kind == "skill" then
-      body = context_skill(t.arg)
-    elseif t.kind == "cmd" then
-      local display
-      body, display = context_cmd(t.arg)
-      table.insert(display_blocks, display)
-    end
-    if body then
-      table.insert(blocks, "<context " .. t.key .. ">\n" .. body)
-    end
+-- 外部コマンドやディレクトリ走査を伴う展開。本文と、出力ペインに出すブロックを返す。
+local ASYNC_EXPANDERS = {
+  cmd = function(t, deps) return context_cmd(t.arg, deps.cwd) end,
+  tree = function(t, deps)
+    local body = context_tree(t.arg, deps)
+    return body, display_block(t.key, body)
+  end,
+  grep = function(t, deps)
+    local body = context_grep(t.arg, deps)
+    return body, display_block(t.key, body)
+  end,
+}
+
+-- プロンプト中の @ トークンを展開し、on_done(content, display_blocks) を 1 回だけ呼ぶ。
+-- @cmd / @tree / @grep: が無ければ、この呼び出しの中で on_done まで済ませる。
+-- 戻り値の cancel() を呼ぶと実行中のジョブを止め、on_done を呼ばない。
+-- context_opts は setup() の context（省略時は既定の上限を使う）。
+function M.build_user_content(prompt, state, deps, context_opts, on_done)
+  local tokens = extract_tokens(prompt)
+  -- 途中で cwd が変わっても（autochdir など）、開始時の cwd で最後まで実行する。
+  local async_deps = setmetatable({ cwd = vim.fn.getcwd() }, { __index = deps or M.default_deps() })
+
+  -- 待っている間に編集されても送信時点の内容を使えるよう、先に展開しておく。
+  local bodies, displays = {}, {}
+  for i, t in ipairs(tokens) do
+    if not ASYNC_EXPANDERS[t.kind] then bodies[i] = expand_sync(t, state, context_opts) end
   end
 
-  if #blocks == 0 then return prompt, display_blocks end
-  return table.concat(blocks, "\n\n") .. "\n\n" .. prompt, display_blocks
+  local function finish()
+    local blocks, display_blocks = {}, {}
+    for i, t in ipairs(tokens) do
+      if bodies[i] then
+        table.insert(blocks, "<context " .. t.key .. ">\n" .. bodies[i])
+      end
+      if displays[i] then table.insert(display_blocks, displays[i]) end
+    end
+    table.insert(blocks, prompt)
+    on_done(table.concat(blocks, "\n\n"), display_blocks)
+  end
+
+  local cancelled = false
+  local cancel_current = nil
+
+  -- 従来の実行順を保ち、副作用のあるコマンド同士が競合しないよう 1 つずつ実行する。
+  local function run_from(index)
+    for i = index, #tokens do
+      local t = tokens[i]
+      local expander = ASYNC_EXPANDERS[t.kind]
+      if expander then
+        local returned = false
+        local completed = false
+        local cancel = run_async(function() return expander(t, async_deps) end, function(ok, body, display)
+          completed = true
+          if ok then
+            bodies[i], displays[i] = body, display
+          else
+            bodies[i] = "[Error expanding " .. t.key .. ": " .. tostring(body) .. "]"
+          end
+          -- 同期的に終わったときは、外側のループがそのまま次へ進む。
+          if returned and not cancelled then run_from(i + 1) end
+        end)
+        returned = true
+        if not completed then
+          cancel_current = cancel
+          return
+        end
+      end
+    end
+    cancel_current = nil
+    finish()
+  end
+  run_from(1)
+
+  return {
+    cancel = function()
+      cancelled = true
+      if cancel_current then cancel_current() end
+    end,
+  }
 end
 
 function M.extract_token_keys(prompt)

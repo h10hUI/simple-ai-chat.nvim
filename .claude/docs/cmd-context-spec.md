@@ -29,11 +29,11 @@ AI 自身にコマンドを実行させる（tool use）ことは行わない。
 
 ### 実行仕様
 
-- 実行はプロンプト送信時（`context.build_user_content` 内）に同期的に行う。
+- 実行はプロンプト送信時（`context.build_user_content` 内）に非同期で行い、終わってからリクエストを送る。順序・キャンセル・実行中のガードは [async-context-spec.md](async-context-spec.md) を参照。
 - カレントディレクトリは Neovim の cwd。
-- 実行には `jobstart()` + `jobwait()` を使う（Neovim 0.9 でも動作する。`vim.system()` は 0.10 以降のため使わない）。
+- 実行には `jobstart()` とタイマーを使う（Neovim 0.9 でも動作する。`vim.system()` は 0.10 以降のため使わない）。
 - タイムアウトは 10 秒。超過したらジョブを停止し、その時点までの出力に `[timeout after 10s]` を付ける。
-- 出力は stdout と stderr を合わせて最大 100,000 バイト。超過分は切り捨て、末尾に `[truncated]` を付ける。
+- 出力は stdout、stderr の順につなぎ、合わせて最大 100,000 バイト。超過分は切り捨て、末尾に `[truncated]` を付ける。
 - 終了コードが 0 以外の場合は、出力の末尾に `[exit code: N]` を付ける。
 - 起動に失敗した場合は `[Error running command: <command>]` を本文にする（`@file:` の読み込みエラーと同じ扱い）。
 
@@ -97,7 +97,7 @@ AI 自身にコマンドを実行させる（tool use）ことは行わない。
 
 - `extract_tokens`：`kind = "cmd"` を追加する。バッククォート形式を先に走査し、次に `@cmd:(%S+)`（先頭が `` ` `` のものは除く）を走査する。`key` は元の記法（`` @cmd:`git diff` `` / `@cmd:ls`）。
 - `context_cmd(command)`：上記の実行仕様に従って実行し、`fence("sh", command, output)` を返す。
-- `build_user_content`：`t.kind == "cmd"` の分岐を追加する。戻り値を `(content, cmd_blocks)` にし、`cmd_blocks` は `─── $ <command>\n<出力本文>\n───`（フェンスなし文字列）の配列とする。`context_cmd` はフェンス付き文字列と本文の 2 値を返す。
+- `build_user_content`：`t.kind == "cmd"` の分岐を追加する。`(content, cmd_blocks)` をコールバックに渡し、`cmd_blocks` は `─── $ <command>\n<出力本文>\n───`（フェンスなし文字列）の配列とする。`context_cmd` はフェンス付き文字列と本文の 2 値を返す。
 
 ### `lua/ai-chat/commands.lua`
 
@@ -106,7 +106,7 @@ AI 自身にコマンドを実行させる（tool use）ことは行わない。
 ### `lua/ai-chat/chat.lua`
 
 - `BASE_SYSTEM` に上記の指示を追加する。
-- 送信処理：`context.build_user_content` を出力ペインへの追記より先に呼び、`cmd_blocks` を `**You**:` のプロンプト原文の後ろ・モデル名ヘッダの前に追記する。
+- 送信処理：`**You**:` とプロンプト原文を先に追記してから `context.build_user_content` を呼び、展開後に `cmd_blocks` を `**You**:` のプロンプト原文の後ろ・モデル名ヘッダの前に追記する。
 
 ### ドキュメント
 

@@ -56,7 +56,7 @@
 内部関数 `destroy_session()` が次を行う。
 
 1. spinner を停止する。
-2. 実行中ジョブがあれば `job.stop()` して `state.job_id` を消す。
+2. 実行中ジョブがあれば `job.stop()` して `state.job_id` を消す。`@` の展開中なら、それも止める（[async-context-spec.md](async-context-spec.md)）。
 3. 有効な入出力ウィンドウを閉じる。
 4. 有効な入出力バッファを `force` で削除する。
 5. `state.hud_augroup` を削除する。

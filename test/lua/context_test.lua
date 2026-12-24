@@ -25,6 +25,28 @@ local function fake_deps(run, now)
   return { run = run, now_ms = now or function() return 0 end }
 end
 
+-- 非同期の展開を待ち、(content, display_blocks) を返す。
+local function build(prompt, state, deps, context_opts)
+  local content, display
+  context.build_user_content(prompt, state, deps, context_opts, function(c, d)
+    assert(content == nil, "on_done called twice")
+    content, display = c, d
+  end)
+  assert(vim.wait(5000, function() return content ~= nil end, 5), "expansion did not finish")
+  return content, display
+end
+
+-- 既定の run をコルーチン内で実行し、結果を待つ。
+local function run(...)
+  local args = { ... }
+  local value
+  local co = coroutine.create(function() value = context.default_deps().run(unpack(args)) end)
+  local _, start = assert(coroutine.resume(co))
+  start(function(...) assert(coroutine.resume(co, ...)) end)
+  assert(vim.wait(5000, function() return value ~= nil end, 5), "run did not finish")
+  return value
+end
+
 -- git の全体オプション（-c）を読み飛ばしてサブコマンドを取り出す。
 local function git_sub(argv)
   if argv[1] ~= "git" then return nil end
@@ -116,7 +138,7 @@ return {
         source = "personal",
       } }
     end, function()
-      local content = context.build_user_content("@skill:pdf explain this", {})
+      local content = build("@skill:pdf explain this", {})
       assert(content:find("<context @skill:pdf>", 1, true), content)
       assert(content:find("```markdown:/x/SKILL.md", 1, true), content)
       assert(content:find("BODY", 1, true), content)
@@ -128,7 +150,7 @@ return {
     with_resolve(function()
       return { error = "unknown" }
     end, function()
-      local content = context.build_user_content("@skill:nope hello", {})
+      local content = build("@skill:nope hello", {})
       assert(content:find("[Error: unknown skill: nope]", 1, true), content)
       assert(content:find("hello", 1, true), content)
     end)
@@ -138,7 +160,7 @@ return {
     with_resolve(function()
       return { error = "invalid", reason = "missing front matter name" }
     end, function()
-      local content = context.build_user_content("@skill:broken hi", {})
+      local content = build("@skill:broken hi", {})
       assert(content:find("[Error: invalid skill: broken: missing front matter name]", 1, true), content)
       assert(content:find("hi", 1, true), content)
     end)
@@ -165,7 +187,7 @@ return {
     write_file(dir .. "/b.txt", "B")
     write_file(dir .. "/a.txt", "A")
     write_file(dir .. "/sub/c.txt", "C")
-    local content = context.build_user_content("@file:" .. dir .. "/* done", {})
+    local content = build("@file:" .. dir .. "/* done", {})
     assert(content:find("<context @file:" .. dir .. "/*>", 1, true), content)
     local a = content:find(dir .. "/a.txt", 1, true)
     local b = content:find(dir .. "/b.txt", 1, true)
@@ -177,7 +199,7 @@ return {
     local dir = temp_dir()
     vim.fn.mkdir(dir .. "/[id]", "p")
     write_file(dir .. "/[id]/page.tsx", "PAGE")
-    local content = context.build_user_content("@file:" .. dir .. "/[id]/page.tsx x", {})
+    local content = build("@file:" .. dir .. "/[id]/page.tsx x", {})
     assert(content:find("PAGE", 1, true), content)
     assert(content:find("no files match", 1, true) == nil, content)
   end,
@@ -189,7 +211,7 @@ return {
       write_file(dir .. "/" .. name, "x")
     end
     local function files(suffix)
-      local content = context.build_user_content("@file:" .. dir .. "/**/*.ts" .. suffix, {})
+      local content = build("@file:" .. dir .. "/**/*.ts" .. suffix, {})
       local found = {}
       for path in content:gmatch("```%w*:([^\n]+)") do table.insert(found, path:sub(#dir + 2)) end
       table.sort(found)
@@ -218,7 +240,7 @@ return {
     write_file(dir .. "/a.ts", "A")
     local cwd = vim.fn.getcwd()
     vim.cmd.cd(vim.fn.fnameescape(dir))
-    local ok, content = pcall(context.build_user_content, "@file:**/*.ts!*/node_modules/*", {})
+    local ok, content = pcall(build, "@file:**/*.ts!*/node_modules/*", {})
     vim.cmd.cd(vim.fn.fnameescape(cwd))
     assert(ok, content)
     assert(content:find(":a.ts", 1, true), content)
@@ -231,11 +253,11 @@ return {
       write_file(dir .. "/" .. name, "x")
     end
     -- `[!b]` は Neovim の glob() と同じく「`!` か `b`」。否定は `[^b]`。
-    local content = context.build_user_content("@file:" .. dir .. "/*.txt![!b]*", {})
+    local content = build("@file:" .. dir .. "/*.txt![!b]*", {})
     assert(content:find("/a1.txt\n", 1, true), content)
     assert(content:find("/!1.txt\n", 1, true) == nil, content)
     assert(content:find("/b1.txt\n", 1, true) == nil, content)
-    content = context.build_user_content("@file:" .. dir .. "/*.txt![^b]*!*2*", {})
+    content = build("@file:" .. dir .. "/*.txt![^b]*!*2*", {})
     assert(content:find("/b1.txt\n", 1, true), content)
     assert(content:find("/a1.txt\n", 1, true) == nil, content)
     assert(content:find("/b2.txt\n", 1, true) == nil, content)
@@ -245,7 +267,7 @@ return {
     local dir = temp_dir()
     for _, name in ipairs({ "1.test.ts", "2.ts", "3.ts" }) do write_file(dir .. "/" .. name, "x") end
     local opts = { file_glob = { max_files = 2 } }
-    local content = context.build_user_content("@file:" .. dir .. "/*.ts!*test*", {}, nil, opts)
+    local content = build("@file:" .. dir .. "/*.ts!*test*", {}, nil, opts)
     assert(content:find("/3.ts\n", 1, true), content)
     assert(content:find("[truncated:", 1, true) == nil, content)
   end,
@@ -254,9 +276,9 @@ return {
     local dir = temp_dir()
     write_file(dir .. "/a.ts", "A")
     local all = "@file:" .. dir .. "/*.ts!*"
-    local content = context.build_user_content(all, {})
+    local content = build(all, {})
     assert(content:find("[Error: no files match: " .. dir .. "/*.ts!*]", 1, true), content)
-    content = context.build_user_content("@file:" .. dir .. "/*.ts!{a", {})
+    content = build("@file:" .. dir .. "/*.ts!{a", {})
     assert(content:find("[Error: invalid exclude pattern: {a]", 1, true), content)
   end,
 
@@ -264,13 +286,13 @@ return {
     local dir = temp_dir()
     write_file(dir .. "/a!b.txt", "PLAIN")
     write_file(dir .. "/[x]!b.txt", "BRACKET")
-    assert(context.build_user_content("@file:" .. dir .. "/a!b.txt", {}):find("PLAIN", 1, true))
-    assert(context.build_user_content("@file:" .. dir .. "/[x]!b.txt", {}):find("BRACKET", 1, true))
+    assert(build("@file:" .. dir .. "/a!b.txt", {}):find("PLAIN", 1, true))
+    assert(build("@file:" .. dir .. "/[x]!b.txt", {}):find("BRACKET", 1, true))
   end,
 
   ["build_user_content: glob with no matches yields an error marker"] = function()
     local pattern = "/nonexistent-" .. vim.fn.tempname() .. "/*.xyz"
-    local content = context.build_user_content("@file:" .. pattern, {})
+    local content = build("@file:" .. pattern, {})
     assert(content:find("[Error: no files match: " .. pattern .. "]", 1, true), content)
   end,
 
@@ -278,7 +300,7 @@ return {
     local dir = temp_dir()
     write_file(dir .. "/a.txt", string.rep("x", 150000))
     write_file(dir .. "/b.txt", string.rep("y", 150000))
-    local content = context.build_user_content("@file:" .. dir .. "/*.txt", {})
+    local content = build("@file:" .. dir .. "/*.txt", {})
     assert(content:find(dir .. "/a.txt", 1, true), content)
     assert(content:find(dir .. "/b.txt", 1, true) == nil, content)
     assert(content:find("[truncated: 1 file(s) omitted]", 1, true), content)
@@ -289,7 +311,7 @@ return {
     for i = 1, 21 do
       write_file(dir .. "/" .. string.format("%02d.txt", i), "x")
     end
-    local content = context.build_user_content("@file:" .. dir .. "/*.txt", {})
+    local content = build("@file:" .. dir .. "/*.txt", {})
     assert(content:find("[truncated: 1 file(s) omitted]", 1, true), content)
     assert(content:find("20.txt", 1, true), content)
     assert(content:find("21.txt", 1, true) == nil, content)
@@ -299,7 +321,7 @@ return {
     local dir = temp_dir()
     for i = 1, 3 do write_file(dir .. "/" .. i .. ".txt", "x") end
     local opts = { file_glob = { max_files = 2 } }
-    local content = context.build_user_content("@file:" .. dir .. "/*.txt", {}, nil, opts)
+    local content = build("@file:" .. dir .. "/*.txt", {}, nil, opts)
     assert(content:find(dir .. "/2.txt", 1, true), content)
     assert(content:find(dir .. "/3.txt", 1, true) == nil, content)
     assert(content:find("[truncated: 1 file(s) omitted]", 1, true), content)
@@ -309,7 +331,7 @@ return {
     local dir = temp_dir()
     for i = 1, 2 do write_file(dir .. "/" .. i .. ".txt", "x") end
     local opts = { file_glob = { max_files = 1.5 } }
-    local content = context.build_user_content("@file:" .. dir .. "/*.txt", {}, nil, opts)
+    local content = build("@file:" .. dir .. "/*.txt", {}, nil, opts)
     assert(content:find("[truncated: 1 file(s) omitted]", 1, true), content)
   end,
 
@@ -318,10 +340,10 @@ return {
     write_file(dir .. "/a.txt", string.rep("x", 150000))
     write_file(dir .. "/b.txt", string.rep("y", 150000))
     local prompt = "@file:" .. dir .. "/*.txt"
-    local raised = context.build_user_content(prompt, {}, nil, { file_glob = { max_bytes = 300000 } })
+    local raised = build(prompt, {}, nil, { file_glob = { max_bytes = 300000 } })
     assert(raised:find(dir .. "/b.txt", 1, true))
     assert(raised:find("[truncated:", 1, true) == nil)
-    local lowered = context.build_user_content(prompt, {}, nil, { file_glob = { max_bytes = 149999 } })
+    local lowered = build(prompt, {}, nil, { file_glob = { max_bytes = 149999 } })
     assert(lowered:find("[truncated: 2 file(s) omitted]", 1, true), lowered)
   end,
 
@@ -332,7 +354,7 @@ return {
     local prev = vim.fn.getenv(name)
     vim.fn.setenv(name, dir)
     local ok, err = pcall(function()
-      local content = context.build_user_content("@file:$" .. name .. "/*.txt done", {})
+      local content = build("@file:$" .. name .. "/*.txt done", {})
       assert(content:find("<context @file:$" .. name .. "/*.txt>", 1, true), content)
       assert(content:find(dir .. "/a.txt", 1, true), content)
       local _, count = content:gsub("<context @file:", "")
@@ -346,14 +368,14 @@ return {
     local dir = temp_dir()
     local path = dir .. "/big.txt"
     write_file(path, string.rep("x", 250000))
-    local content = context.build_user_content("@file:" .. path, {})
+    local content = build("@file:" .. path, {})
     assert(content:find(string.rep("x", 100), 1, true), content)
     assert(not content:find("[truncated:", 1, true), content)
   end,
 
   ["build_user_content: non-glob missing file keeps the legacy error"] = function()
     local path = "/nonexistent-" .. vim.fn.tempname() .. ".txt"
-    local content = context.build_user_content("@file:" .. path, {})
+    local content = build("@file:" .. path, {})
     assert(content:find("[Error reading file: " .. path .. "]", 1, true), content)
   end,
 
@@ -367,7 +389,7 @@ return {
       end
       error("unexpected: " .. table.concat(argv, " "))
     end)
-    local content, display = context.build_user_content("@tree", {}, deps)
+    local content, display = build("@tree", {}, deps)
     assert(content:find("<context @tree>", 1, true), content)
     local a = content:find("a.txt", 1, true)
     local b = content:find("b.txt", 1, true)
@@ -384,7 +406,7 @@ return {
       target = argv[#argv]
       return result({ code = 0, lines = { "lua/ai-chat/chat.lua" } })
     end)
-    local content = context.build_user_content("@tree:lua", {}, deps)
+    local content = build("@tree:lua", {}, deps)
     eq(target, "lua")
     assert(content:find("lua/ai-chat/chat.lua", 1, true), content)
   end,
@@ -405,7 +427,7 @@ return {
         end
         error("unexpected: " .. table.concat(argv, " "))
       end)
-      local content = context.build_user_content("@tree", {}, deps)
+      local content = build("@tree", {}, deps)
       assert(content:find("x.txt", 1, true), content)
       assert(content:find("y.txt", 1, true) == nil, content)
       assert(content:find("z.txt", 1, true) == nil, content)
@@ -422,7 +444,7 @@ return {
       local deps = fake_deps(function()
         return result({ code = 128, lines = {} })
       end)
-      local content = context.build_user_content("@tree", {}, deps)
+      local content = build("@tree", {}, deps)
       assert(content:find("(no files)", 1, true), content)
     end)
     vim.fn.chdir(prev)
@@ -433,7 +455,7 @@ return {
     local deps = fake_deps(function()
       return result({ timed_out = true, code = -1, lines = {} })
     end)
-    local content = context.build_user_content("@tree", {}, deps)
+    local content = build("@tree", {}, deps)
     assert(content:find("[timeout after 10s]", 1, true), content)
   end,
 
@@ -452,7 +474,7 @@ return {
         t = t + 3000
         return t
       end)
-      local content = context.build_user_content("@tree", {}, deps)
+      local content = build("@tree", {}, deps)
       assert(content:find("a.txt", 1, true), content)
       assert(content:find("b.txt", 1, true), content)
       assert(content:find("c.txt", 1, true) == nil, content)
@@ -469,7 +491,7 @@ return {
     local prev = vim.fn.getcwd()
     vim.fn.chdir(dir)
     local ok, err = pcall(function()
-      local content = context.build_user_content("@tree", {})
+      local content = build("@tree", {})
       assert(content:find("日本語.txt", 1, true), content)
       assert(content:find("\\346\\227\\245", 1, true) == nil, content)
     end)
@@ -483,7 +505,7 @@ return {
     local prev = vim.fn.getcwd()
     vim.fn.chdir(dir)
     local ok, err = pcall(function()
-      local content = context.build_user_content("@grep:needle", {})
+      local content = build("@grep:needle", {})
       assert(content:find("日本語.txt:1:needle here", 1, true), content)
       assert(content:find("\\346\\227\\245", 1, true) == nil, content)
     end)
@@ -500,7 +522,7 @@ return {
       end
       return result({ code = 0, lines = lines })
     end)
-    local content = context.build_user_content("@tree", {}, deps)
+    local content = build("@tree", {}, deps)
     assert(content:find("[truncated: 1 entries omitted]", 1, true), content)
     assert(content:find("f02001.txt", 1, true) == nil, content)
   end,
@@ -516,7 +538,7 @@ return {
       end
       return result({ code = 0, lines = lines })
     end)
-    local content = context.build_user_content("@tree", {}, deps)
+    local content = build("@tree", {}, deps)
     assert(content:find("[truncated: ", 1, true), content)
     assert(content:find(" entries omitted]", 1, true), content)
     assert(content:find(lines[1], 1, true), content)
@@ -533,7 +555,7 @@ return {
       end
       error("unexpected: " .. table.concat(argv, " "))
     end)
-    local content, display = context.build_user_content("@grep:foo", {}, deps)
+    local content, display = build("@grep:foo", {}, deps)
     assert(content:find("<context @grep:foo>", 1, true), content)
     assert(content:find("lua/a.lua:3:foo bar", 1, true), content)
     assert(display[1]:find("─── @grep:foo", 1, true), display[1])
@@ -546,7 +568,7 @@ return {
       end
       return result({ code = 1, lines = {} })
     end)
-    local content = context.build_user_content("@grep:nope", {}, deps)
+    local content = build("@grep:nope", {}, deps)
     assert(content:find("(no matches)", 1, true), content)
   end,
 
@@ -560,7 +582,7 @@ return {
       end
       return result({ code = 2, lines = {} })
     end)
-    local content = context.build_user_content("@grep:[", {}, deps)
+    local content = build("@grep:[", {}, deps)
     assert(content:find("[Error running search: []", 1, true), content)
   end,
 
@@ -574,7 +596,7 @@ return {
       end
       error("unexpected: " .. table.concat(argv, " "))
     end)
-    local content = context.build_user_content("@grep:hit", {}, deps)
+    local content = build("@grep:hit", {}, deps)
     assert(content:find("x.txt:1:hit", 1, true), content)
     assert(content:find("./x.txt", 1, true) == nil, content)
   end,
@@ -585,7 +607,7 @@ return {
     vim.fn.chdir(dir)
     local ok, err = pcall(function()
       write_file(dir .. "/hit.txt", "needle here")
-      local content = context.build_user_content("@grep:needle", {})
+      local content = build("@grep:needle", {})
       assert(content:find("hit.txt:1:needle here", 1, true), content)
     end)
     vim.fn.chdir(prev)
@@ -601,7 +623,7 @@ return {
       end
       return result({ code = 0, lines = lines })
     end)
-    local content = context.build_user_content("@grep:x", {}, deps)
+    local content = build("@grep:x", {}, deps)
     assert(content:find("[truncated: output limit reached]", 1, true), content)
   end,
 
@@ -615,7 +637,7 @@ return {
       end
       return result({ code = 0, lines = lines })
     end)
-    local content = context.build_user_content("@grep:y", {}, deps)
+    local content = build("@grep:y", {}, deps)
     assert(content:find("[truncated: output limit reached]", 1, true), content)
     assert(content:find(lines[1], 1, true), content)
     assert(not content:find(lines[100], 1, true), content)
@@ -625,19 +647,19 @@ return {
     local deps = fake_deps(function()
       return result({ timed_out = true, code = -1, lines = {} })
     end)
-    local content = context.build_user_content("@grep:x", {}, deps)
+    local content = build("@grep:x", {}, deps)
     assert(content:find("[timeout after 10s]", 1, true), content)
   end,
 
   ["default_run stops collecting at the line limit without timing out"] = function()
-    local r = context.default_deps().run({ "sh", "-c", "yes x" }, 3000, { max_lines = 5, max_bytes = 1000 })
+    local r = run({ "sh", "-c", "yes x" }, 3000, { max_lines = 5, max_bytes = 1000 })
     eq(#r.lines, 5)
     eq(r.truncated, true)
     eq(r.timed_out, false)
   end,
 
   ["default_run stops collecting at the byte limit without timing out"] = function()
-    local r = context.default_deps().run(
+    local r = run(
       { "sh", "-c", "yes " .. string.rep("x", 100) }, 3000, { max_lines = 1000, max_bytes = 1000 })
     eq(#r.lines, 9)
     eq(r.truncated, true)
@@ -645,7 +667,7 @@ return {
   end,
 
   ["default_run drops a single long line over the byte limit without timing out"] = function()
-    local r = context.default_deps().run(
+    local r = run(
       { "sh", "-c", "head -c 200000 /dev/zero | tr '\\0' x" }, 3000, { max_lines = 1000, max_bytes = 1000 })
     eq(#r.lines, 0)
     eq(r.truncated, true)
@@ -653,7 +675,7 @@ return {
   end,
 
   ["default_run keeps preceding lines while dropping a long line"] = function()
-    local r = context.default_deps().run(
+    local r = run(
       { "sh", "-c", "printf 'ok1\\n'; head -c 200000 /dev/zero | tr '\\0' x" }, 3000,
       { max_lines = 1000, max_bytes = 1000 })
     eq(#r.lines, 1)
@@ -663,7 +685,7 @@ return {
   end,
 
   ["default_run rejects a concatenated partial line over the byte limit"] = function()
-    local r = context.default_deps().run(
+    local r = run(
       { "sh", "-c", "head -c 800 /dev/zero | tr '\\0' x; sleep 0.2; head -c 800 /dev/zero | tr '\\0' x" }, 3000,
       { max_lines = 1000, max_bytes = 1000 })
     eq(#r.lines, 0)
@@ -678,7 +700,7 @@ return {
       end
       return result({ code = 0, lines = {}, truncated = true })
     end)
-    local content = context.build_user_content("@grep:x", {}, deps)
+    local content = build("@grep:x", {}, deps)
     assert(content:find("[truncated: output limit reached]", 1, true), content)
     assert(content:find("(no matches)", 1, true) == nil, content)
     assert(content:find("[Error running search:", 1, true) == nil, content)
@@ -693,7 +715,7 @@ return {
       observed = limit
       return result({ code = 1, lines = {} })
     end)
-    context.build_user_content("@grep:x", {}, deps)
+    build("@grep:x", {}, deps)
     assert(observed and observed.max_lines and observed.max_bytes, vim.inspect(observed))
   end,
 
@@ -709,7 +731,7 @@ return {
       end
       error("unexpected: " .. table.concat(argv, " "))
     end)
-    context.build_user_content("@grep:x", {}, deps)
+    build("@grep:x", {}, deps)
     assert(observed and observed.max_lines and observed.max_bytes, vim.inspect(observed))
   end,
 
@@ -725,7 +747,7 @@ return {
       end
       error("unexpected: " .. table.concat(argv, " "))
     end)
-    context.build_user_content("@tree", {}, deps)
+    build("@tree", {}, deps)
     eq(observed, nil)
   end,
 
@@ -736,9 +758,116 @@ return {
       end
       return result({ code = 143, lines = { "a.txt:1:x" }, truncated = true })
     end)
-    local content = context.build_user_content("@grep:x", {}, deps)
+    local content = build("@grep:x", {}, deps)
     assert(content:find("[truncated: output limit reached]", 1, true), content)
     assert(content:find("[Error running search:", 1, true) == nil, content)
     assert(content:find("a.txt:1:x", 1, true), content)
+  end,
+
+  ["async: returns before the command ends and calls back once"] = function()
+    local calls, content = 0, nil
+    context.build_user_content("@cmd:`sleep 0.2; echo late` go", {}, nil, nil, function(c)
+      calls = calls + 1
+      content = c
+    end)
+    eq(calls, 0)
+    assert(vim.wait(5000, function() return calls > 0 end, 5), "not finished")
+    vim.wait(50)
+    eq(calls, 1)
+    assert(content:find("late", 1, true), content)
+  end,
+
+  ["async: without async tokens the callback runs before returning"] = function()
+    local content
+    context.build_user_content("plain", {}, nil, nil, function(c, d)
+      content = c
+      eq(d, {})
+    end)
+    eq(content, "plain")
+  end,
+
+  ["async: commands run one at a time and keep the token order"] = function()
+    local dir = temp_dir()
+    local log = dir .. "/log"
+    local content, display = build(
+      ("@cmd:`sleep 0.2; echo first >> %s; echo out1` @cmd:`echo second >> %s; echo out2`"):format(log, log), {})
+    eq(vim.fn.readfile(log), { "first", "second" })
+    assert(content:find("out1.*out2"), content)
+    eq(#display, 2)
+    assert(display[1]:find("out1", 1, true), display[1])
+    assert(display[2]:find("out2", 1, true), display[2])
+  end,
+
+  ["async: buffer contents and cwd are those at the time of the call"] = function()
+    local buf = vim.api.nvim_get_current_buf()
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "before" })
+    local dir, other = vim.fn.resolve(temp_dir()), temp_dir()
+    local prev = vim.fn.getcwd()
+    vim.fn.chdir(dir)
+    local content
+    context.build_user_content("@cmd:`sleep 0.1` @cmd:`pwd` @buf", { origin_win = vim.api.nvim_get_current_win() }, nil, nil,
+      function(c) content = c end)
+    vim.fn.chdir(other)
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "after" })
+    local done = vim.wait(5000, function() return content ~= nil end, 5)
+    vim.fn.chdir(prev)
+    assert(done, "not finished")
+    assert(content:find("\n" .. dir .. "\n", 1, true), content)
+    assert(content:find("before", 1, true), content)
+    assert(not content:find("after", 1, true), content)
+  end,
+
+  ["async: cancel stops the running command and later ones, without a callback"] = function()
+    local dir = temp_dir()
+    local called = false
+    local handle = context.build_user_content(
+      ("@cmd:`sleep 0.2; touch %s/a` @cmd:`touch %s/b`"):format(dir, dir), {}, nil, nil,
+      function() called = true end)
+    vim.wait(50)
+    handle.cancel()
+    handle.cancel()
+    vim.wait(400)
+    eq(called, false)
+    eq(vim.fn.readdir(dir), {})
+  end,
+
+  ["async: @cmd joins stdout and stderr and reports the exit code"] = function()
+    local _, display = build("@cmd:`echo err >&2; echo out; exit 3`", {})
+    eq(display, { "─── $ echo err >&2; echo out; exit 3\nout\nerr\n[exit code: 3]\n───" })
+  end,
+
+  ["async: @cmd output over the limit is cut"] = function()
+    local _, display = build("@cmd:`head -c 300000 /dev/zero | tr '\\0' x`", {})
+    local body = display[1]:match("\n(x+)\n")
+    eq(#body, 100000)
+    assert(display[1]:find("\n[truncated]\n", 1, true), "marker missing")
+  end,
+
+  ["async: a Lua error in one token does not stop the others"] = function()
+    local deps = fake_deps(function() error("boom") end)
+    local content = build("@tree @cmd:`echo fine`", {}, deps)
+    assert(content:find("[Error expanding @tree: ", 1, true), content)
+    assert(content:find("fine", 1, true), content)
+  end,
+
+  ["async: directory walk yields to the event loop"] = function()
+    local dir = temp_dir()
+    for i = 1, 5 do write_file(dir .. "/" .. i .. ".txt", "x") end
+    local clock = 0
+    local deps = fake_deps(function() return result({ code = 128 }) end, function()
+      clock = clock + 15
+      return clock
+    end)
+    local content
+    context.build_user_content("@tree:" .. dir, {}, deps, nil, function(c) content = c end)
+    eq(content, nil)
+    assert(vim.wait(5000, function() return content ~= nil end, 5), "not finished")
+    for i = 1, 5 do assert(content:find("/" .. i .. ".txt", 1, true), content) end
+  end,
+
+  ["default_run keeps partial output on timeout"] = function()
+    local r = run({ "sh", "-c", "echo a; printf b; sleep 5" }, 200)
+    eq(r.timed_out, true)
+    eq(r.lines, { "a", "b" })
   end,
 }

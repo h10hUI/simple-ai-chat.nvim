@@ -85,6 +85,7 @@
 7. `{ role = "user", content = user_content }` を `state.messages` に追加し、system を通常送信と同じ `build_system(state.system, nil, nil, state.summary)` で組み立てて `run_request` を実行する。
 8. `on_done` で assistant を追加する（`/retry` と同じ）。
 
+- 4 の展開は非同期で、履歴の置き換え（1・2・7）は展開が終わってから行う。展開を `<C-c>` でキャンセルしたときは、履歴を変えない（[async-context-spec.md](async-context-spec.md)）。
 - `<text>` はスラッシュコマンドとして再解釈しない。`/retry /compact` は `/compact` を実行せず、文字列 `/compact` を user プロンプトとして送る。
 - 編集再送後も直近 user は 1 個、assistant は高々 1 個（形式仕様 `editScenario`）。
 
@@ -100,7 +101,7 @@
 
 ### 実行中・workflow 実行中
 
-`M.send` は入力の読み取りより前に `state.job_id or state.workflow` を確認し、真なら何もせずに返る。したがって `/retry` / `/retry <text>` は、通常送信・再生成・`/workflow` の実行中にはコマンドとして処理されず、入力バッファもクリアされない。実行中の二重リクエストは発生しない。
+`M.send` は入力の読み取りより前に `is_busy()`（`state.job_id` / `state.workflow` / `state.expansion`）を確認し、真なら何もせずに返る。したがって `/retry` / `/retry <text>` は、通常送信・再生成・`/workflow` の実行中にはコマンドとして処理されず、入力バッファもクリアされない。実行中の二重リクエストは発生しない。
 
 `/retry` 自体が開始したリクエストも `state.job_id` を持つため、完了・エラーまで次の `/retry` は受け付けない。公開 `M.retry` は `has_session()` で判定し、非表示でも同じガードで動作する。非表示中の最終完了は `vim.notify`（INFO・title `ai-chat`、文言 `Response complete (chat hidden)`）で 1 回通知する（`/retry` は `hook_ctx` を持たないため常に最終完了）。
 
