@@ -627,6 +627,7 @@ end
 -- cb:  on_done(text)      ストリーム完了時（usage 表示より前に呼ばれうる）
 --      on_complete(text)  Deno プロセスの正常終了後（usage 表示まで済んだ後）
 --      on_error(msg)
+--      on_abort(msg)      中断または異常終了で on_complete に至らなかったとき（on_error の後にも呼ばれうる）
 local function run_request(opts, req, cb)
   local gen = session_generation
   local prefix = req.label_prefix or ""
@@ -707,7 +708,8 @@ local function run_request(opts, req, cb)
         end
         vim.notify(msg, vim.log.levels.ERROR, { title = "ai-chat" })
       end
-      release_job()
+      -- 起動済みなら、エラー表示の後もプロセスは動いていることがある。on_exit まで解除しない。
+      if job_id <= 0 then release_job() end
       state.assistant_acc = nil
       if cb.on_error then cb.on_error(msg) end
     end)
@@ -727,9 +729,13 @@ local function run_request(opts, req, cb)
   local function on_exit(code)
     vim.schedule(function()
       if gen ~= session_generation then return end
+      -- stop_job は state.job_id を消すので、残っていなければ中断された要求。
+      local cancelled = state.job_id ~= job_id
       release_job()
-      if code == 0 and done_completed and cb.on_complete then
-        cb.on_complete(final_text)
+      if code == 0 and done_completed and not cancelled then
+        if cb.on_complete then cb.on_complete(final_text) end
+      elseif cb.on_abort then
+        cb.on_abort("deno exited with code " .. code)
       end
     end)
   end
@@ -883,7 +889,7 @@ local function make_workflow_env(opts, run, session_model)
         system = build_system(run.cwd, state.system, step.persona, workflow.NOTICE),
         messages = { { role = "user", content = user_text } },
         label_prefix = step.name .. ": ",
-      }, cb)
+      }, vim.tbl_extend("force", cb, { on_abort = cb.on_error }))
     end,
     print = function(lines)
       if gen ~= session_generation then return end

@@ -653,6 +653,7 @@ return {
     local orig = vim.notify
     vim.notify = function() end
     rec.req.on_error("boom")
+    rec.req.on_exit(1)
     flush()
     vim.notify = orig
     send("next")
@@ -1149,6 +1150,7 @@ return {
       local rec = pending
       pending = nil
       rec.req.on_error("boom")
+      rec.req.on_exit(1)
       flush()
     end)
     eq(#calls, 1)
@@ -1162,6 +1164,7 @@ return {
     local rec = pending
     pending = nil
     rec.req.on_error("x")
+    rec.req.on_exit(1)
     flush()
     chat.resume_workflow(opts2)
     eq(#calls, 4)
@@ -1837,6 +1840,7 @@ return {
       local orig = vim.notify
       vim.notify = function() end
       rec.req.on_error("boom")
+      rec.req.on_exit(1)
       flush()
       vim.notify = orig
       eq(run_calls, 0)
@@ -2336,6 +2340,7 @@ return {
 
     local msgs = with_notify(function()
       rec.req.on_error("hidden boom")
+      rec.req.on_exit(1)
       flush()
     end)
     local errs = error_notifications(msgs)
@@ -2640,6 +2645,7 @@ return {
     chat.close()
     local msgs = with_notify(function()
       rec.req.on_error("api boom")
+      rec.req.on_exit(1)
       flush()
     end)
     local errs = error_notifications(msgs)
@@ -2850,6 +2856,67 @@ return {
     flush()
     send("now")
     eq(#calls, 2)
+    deliver("ok")
+  end,
+
+  ["stop after the text ended: a workflow aborts and can be resumed, a chat stays usable"] = function()
+    for _, code in ipairs({ 0, 143 }) do
+      open()
+      local opts = workflow_opts({ w = W_COMPLETE })
+      chat.run_workflow(opts, "w go")
+      local rec = pending
+      rec.req.on_text("A-out")
+      rec.req.on_done()
+      flush()
+      chat.stop_job()
+      rec.req.on_exit(code)
+      flush()
+      eq(#calls, 1)
+      assert(out_text():find("stopped by user", 1, true), out_text())
+      chat.resume_workflow(opts)
+      eq(#calls, 2)
+      deliver("A-out")
+      deliver("ok\n[APPROVE]")
+
+      send("hello")
+      rec = pending
+      rec.req.on_done()
+      flush()
+      chat.stop_job()
+      rec.req.on_exit(code)
+      flush()
+      send("next")
+      eq(#calls, 5)
+      deliver("ok")
+    end
+  end,
+
+  ["send is refused after a stderr message until the process exits"] = function()
+    open()
+    send("hello")
+    local rec = pending
+    rec.req.on_error("warning")
+    flush()
+    send("too early")
+    eq(#calls, 1)
+    rec.req.on_exit(1)
+    flush()
+    send("now")
+    eq(#calls, 2)
+    deliver("ok")
+  end,
+
+  ["send works again after deno could not be started"] = function()
+    open()
+    with_stub(job, "start", function(req)
+      req.on_error("not set")
+      return -1
+    end, function()
+      send("hello")
+      flush()
+    end)
+    send("again")
+    eq(#calls, 1)
     deliver("ok")
   end,
 }

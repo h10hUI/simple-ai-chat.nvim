@@ -350,13 +350,25 @@ local function await_tick()
   end)
 end
 
--- ディレクトリの内容を別スレッドで読み、{ name, type } をファイル名順に返す。読めなければ空。
-local function await_scandir(path)
+-- ディレクトリの内容を別スレッドで読み、{ name, kind } をファイル名順に返す。読めなければ空。
+-- 応答しないマウントなどで timeout_ms を過ぎたら、待つのをやめて nil を返す。
+local function await_scandir(path, timeout_ms)
   local uv = vim.uv or vim.loop
-  local handle = coroutine.yield(function(resume)
-    local req = uv.fs_scandir(path, vim.schedule_wrap(function(_, result) resume(result) end))
-    return function() if req then req:cancel() end end
+  local handle, timed_out = coroutine.yield(function(resume)
+    local req, timer
+    local settled = false
+    local function settle(...)
+      if settled then return end
+      settled = true
+      close_timer(timer)
+      if req then req:cancel() end
+      if select("#", ...) > 0 then resume(...) end
+    end
+    timer = vim.defer_fn(function() settle(nil, true) end, math.max(0, math.floor(timeout_ms)))
+    req = uv.fs_scandir(path, vim.schedule_wrap(function(_, result) settle(result, false) end))
+    return function() settle() end
   end)
+  if timed_out then return nil end
   local entries = {}
   while handle do
     local name, kind = uv.fs_scandir_next(handle)
@@ -619,12 +631,18 @@ local function walk_files(dir, deadline, deps)
   local slice_start = nil
 
   local function absolute(path)
-    if path:match("^[/\\]") or path:match("^%a:[/\\]") then return path end
+    if path:sub(1, 1) == "/" then return path end
+    if vim.fn.has("win32") == 1 and (path:sub(1, 1) == "\\" or path:match("^%a:[/\\]")) then return path end
     return deps.cwd .. "/" .. path
   end
 
   local function walk(path)
-    for _, entry in ipairs(await_scandir(absolute(path))) do
+    local entries = await_scandir(absolute(path), deadline - deps.now_ms())
+    if not entries then
+      timed_out = true
+      return
+    end
+    for _, entry in ipairs(entries) do
       local name = entry.name
       local now = deps.now_ms()
       if now > deadline then
@@ -886,6 +904,10 @@ local ASYNC_EXPANDERS = {
   end,
 }
 
+local function expand_error(t, err)
+  return "[Error expanding " .. t.key .. ": " .. tostring(err) .. "]"
+end
+
 -- プロンプト中の @ トークンを展開し、on_done(content, display_blocks) を 1 回だけ呼ぶ。
 -- @cmd / @tree / @grep: が無ければ、この呼び出しの中で on_done まで済ませる。
 -- 戻り値の cancel() を呼ぶと実行中のジョブを止め、on_done を呼ばない。
@@ -898,7 +920,10 @@ function M.build_user_content(prompt, state, deps, context_opts, on_done)
   -- 待っている間に編集されても送信時点の内容を使えるよう、先に展開しておく。
   local bodies, displays = {}, {}
   for i, t in ipairs(tokens) do
-    if not ASYNC_EXPANDERS[t.kind] then bodies[i] = expand_sync(t, state, context_opts) end
+    if not ASYNC_EXPANDERS[t.kind] then
+      local ok, body = pcall(expand_sync, t, state, context_opts)
+      bodies[i] = ok and body or not ok and expand_error(t, body) or nil
+    end
   end
 
   local function finish()
@@ -929,7 +954,7 @@ function M.build_user_content(prompt, state, deps, context_opts, on_done)
           if ok then
             bodies[i], displays[i] = body, display
           else
-            bodies[i] = "[Error expanding " .. t.key .. ": " .. tostring(body) .. "]"
+            bodies[i] = expand_error(t, body)
           end
           -- 同期的に終わったときは、外側のループがそのまま次へ進む。
           if returned and not cancelled then run_from(i + 1) end

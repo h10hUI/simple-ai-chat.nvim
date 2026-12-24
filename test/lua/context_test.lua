@@ -471,7 +471,7 @@ return {
       local deps = fake_deps(function()
         return result({ code = 128, lines = {} })
       end, function()
-        t = t + 3000
+        t = t + 2500
         return t
       end)
       local content = build("@tree", {}, deps)
@@ -892,5 +892,28 @@ return {
     local r = run({ "sh", "-c", "echo a; printf b; sleep 5" }, 200)
     eq(r.timed_out, true)
     eq(r.lines, { "a", "b" })
+  end,
+
+  ["async: an error in a synchronous token does not stop the others"] = function()
+    with_resolve(function() error("boom") end, function()
+      local content = build("@skill:x @cmd:`printf '%s' o k`", {})
+      assert(content:find("[Error expanding @skill:x: ", 1, true), content)
+      assert(content:find("\nok\n", 1, true), content)
+    end)
+  end,
+
+  ["async: a stalled directory read ends at the deadline"] = function()
+    local uv = vim.uv or vim.loop
+    local orig = uv.fs_scandir
+    uv.fs_scandir = function() return nil end
+    local clock = 0
+    local deps = fake_deps(function() return result({ code = 128 }) end, function()
+      clock = clock + 3200
+      return clock
+    end)
+    local ok, content = pcall(build, "@tree:/tmp", {}, deps)
+    uv.fs_scandir = orig
+    assert(ok, content)
+    assert(content:find("[timeout after 10s]", 1, true), content)
   end,
 }
