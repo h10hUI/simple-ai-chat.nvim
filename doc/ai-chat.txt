@@ -1,0 +1,309 @@
+*ai-chat.txt*  Minimal AI chat for Neovim (Claude and compatible endpoints)
+
+                                                    *ai-chat* *simple-ai-chat*
+CONTENTS                                                    *ai-chat-contents*
+
+    1. Introduction ............................ |ai-chat-introduction|
+    2. Requirements ............................ |ai-chat-requirements|
+    3. Commands ................................ |ai-chat-commands|
+    4. Keymaps ................................. |ai-chat-keymaps|
+    5. Context tokens .......................... |ai-chat-context|
+    6. Sticky context .......................... |ai-chat-sticky|
+    7. Slash commands .......................... |ai-chat-slash-commands|
+    8. Applying edits .......................... |ai-chat-apply|
+    9. Options ................................. |ai-chat-options|
+   10. Providers ............................... |ai-chat-providers|
+   11. Workflows ............................... |ai-chat-workflows|
+   12. Skills .................................. |ai-chat-skills|
+   13. CLAUDE.md and hooks ..................... |ai-chat-project-files|
+   14. Health check ............................ |ai-chat-health|
+
+==============================================================================
+1. INTRODUCTION                                         *ai-chat-introduction*
+
+A two-pane chat window (output above, input below) that talks to the
+Anthropic Claude API or an Anthropic-compatible endpoint. Replies are
+streamed. Context is attached only when you write an `@` token
+(|ai-chat-context|), and edits are written only when you apply them
+(|ai-chat-apply|).
+
+Quick start: >lua
+
+    require("ai-chat").setup({})
+<
+    1. Press <Leader>ac to open the chat.
+    2. Type in the lower pane, e.g. `@buf explain this code`.
+    3. Press <CR> in normal mode, or <C-CR> in insert mode, to send.
+    4. Press `ga` on a code block in the output pane to review and apply it.
+    5. Press <Leader>aq to hide the chat. The session is kept.
+
+==============================================================================
+2. REQUIREMENTS                                         *ai-chat-requirements*
+
+- Neovim >= 0.9
+- Deno >= 1.40 on `PATH` (https://deno.com/)
+- The `ANTHROPIC_API_KEY` environment variable, and one variable for each
+  additional provider in use (|ai-chat-providers|)
+
+Run `:checkhealth ai-chat` to check them (|ai-chat-health|).
+
+==============================================================================
+3. COMMANDS                                                 *ai-chat-commands*
+
+                                                                 *:AiChatOpen*
+:AiChatOpen             Open the chat, or restore a hidden one.
+
+                                                                *:AiChatClose*
+:AiChatClose            Hide the chat. Only the windows are closed: buffers,
+                        history, sticky context, the draft and running
+                        requests are kept. Use |ai-chat-/quit| to discard the
+                        session.
+
+                                                               *:AiChatToggle*
+:AiChatToggle           Open or restore the chat. If it is already visible,
+                        toggle the focus between the two panes.
+
+==============================================================================
+4. KEYMAPS                                                   *ai-chat-keymaps*
+
+Global ~
+                                                   *g:ai_chat_default_keymaps*
+<Leader>ac      Normal: open the chat / toggle focus between panes.
+                Visual: open the chat with the selection as `@sel`.
+<Leader>aq      Hide the chat.
+
+Set this before the plugin loads to define your own instead: >lua
+
+    vim.g.ai_chat_default_keymaps = 0
+    vim.keymap.set("n", "<leader>cc", "<Cmd>AiChatToggle<CR>")
+    vim.keymap.set("n", "<leader>cq", "<Cmd>AiChatClose<CR>")
+<
+Output pane ~
+                                                      *ai-chat-keymaps-output*
+i               Focus the input pane.
+<C-c>           Stop streaming.
+gp              Pin the `@` token under the cursor (|ai-chat-sticky|).
+ga              Apply the code block at the cursor.
+gA              Apply all code blocks, one after another.
+gH              Review each SEARCH/REPLACE pair of the block.
+gy              Yank the code block.
+]]  [[          Next / previous code block.
+R               Resume an aborted workflow.
+
+Input pane ~
+                                                       *ai-chat-keymaps-input*
+<CR>            Normal: send.
+<C-CR>          Insert: send.
+<C-c>           Normal and insert: stop streaming.
+<Esc>  <C-j>    Normal: focus the output pane.
+<Up>  <Down>    Normal: prompt history.
+<C-x><C-o>      Insert: complete slash commands, `@` tokens, `@file:` paths,
+                `@tree:` directories and `@skill:` names.
+
+==============================================================================
+5. CONTEXT TOKENS                                            *ai-chat-context*
+
+Write these in a prompt. They are expanded when you send.
+
+@buf                    The buffer focused before the chat was opened.
+@bufs                   All regular buffers that are listed or shown in a
+                        window. Listed buffers that are not loaded yet (e.g.
+                        added with |:badd|) are read from disk.
+@sel                    The last visual selection.
+@diag                   Diagnostics of the original buffer (builtin LSP and
+                        coc.nvim).
+@file:{path}            Contents of a file, or of several with a glob
+                        (|ai-chat-file-glob|).
+@tree  @tree:{dir}      File list of the working directory or {dir}. Up to
+                        2,000 entries / 100 KB.
+@grep:{pattern}         Search results. {pattern} is a POSIX extended regex
+                        without spaces. Up to 500 lines / 100 KB.
+@cmd:`{command}`        Output of a shell command, up to 100 KB. Cannot be
+                        pinned.
+@skill:{name}           Body of a skill (|ai-chat-skills|).
+
+`@cmd`, `@tree` and `@grep:` stop after 10 seconds, and their results are also
+shown in the output pane. The AI never runs commands by itself.
+
+                                                           *ai-chat-file-glob*
+A `@file:` path containing `*`, `?`, `[...]` or `{...}` is a glob. Files are
+added in path order, up to 20 files / 200 KB by default
+(|ai-chat-option-context|). Add `!{pattern}` to exclude files; it can be
+repeated: >
+
+    @file:src/*.ts                     files directly under src
+    @file:src/**/*.ts                  including subdirectories
+    @file:src/**/*.ts!*test*!*.d.ts    without tests and type definitions
+    @file:**/*.ts!*/node_modules/*     without a directory
+<
+An exclude without `/` is compared with the file name, one with `/` with the
+whole path. Matching is case-sensitive. Excluded files do not count toward
+the limits. `.gitignore` is not consulted.
+
+==============================================================================
+6. STICKY CONTEXT                                             *ai-chat-sticky*
+
+Pinned tokens are attached to every send and shown above the input pane. Pin
+with |ai-chat-/pin| or `gp`, and unpin with |ai-chat-/unpin|. Pins last until
+the session is discarded.
+
+A project can set the initial pins in `.ai-chat/stickies.yaml`. The file is
+read when a new session is created, after Neovim's trust check (|:trust|):
+>yaml
+
+    stickies:
+      - "@buf"
+      - "@tree:lua"
+<
+==============================================================================
+7. SLASH COMMANDS                                     *ai-chat-slash-commands*
+
+Type these at the start of the input pane.
+
+                                                              *ai-chat-/clear*
+/clear                  Clear the history, summary and workflow state. The
+                        output log stays.
+                                                            *ai-chat-/compact*
+/compact                Summarize the conversation and continue with the
+                        summary.
+                                                              *ai-chat-/model*
+/model [name]           Switch the model for this session. Without {name},
+                        show the current one.
+                                                                *ai-chat-/pin*
+/pin {tokens}           Add tokens to the sticky context.
+                                                               *ai-chat-/quit*
+/quit                   Discard the session and close the chat.
+                                                              *ai-chat-/retry*
+/retry [text]           Regenerate the last reply. With {text}, replace the
+                        last prompt. Without it, `@` tokens are not expanded
+                        again.
+                                                             *ai-chat-/skills*
+/skills                 List the available skills.
+                                                             *ai-chat-/system*
+/system {text}          Set an extra system prompt for this session.
+                                                              *ai-chat-/unpin*
+/unpin [tokens]         Remove tokens from the sticky context, or all of them.
+                                                           *ai-chat-/workflow*
+/workflow [name] {task} Run a workflow (|ai-chat-workflows|). Without
+                        arguments, list them.
+
+==============================================================================
+8. APPLYING EDITS                                              *ai-chat-apply*
+
+The AI returns edits as code blocks with a file path and SEARCH/REPLACE pairs.
+Nothing is written until you apply a block from the output pane.
+
+ga      Open a diff tab (left: current, right: result). Edit the right side to
+        drop hunks. <CR> applies, `q` cancels, `]]` and `[[` move between
+        hunks.
+gA      The same for every block in turn.
+gH      One tab per pair. <CR> adopts, `q` rejects. The file is written once,
+        after the last pair.
+
+If the path names a loaded buffer, the edit goes to that buffer and is not
+saved. Otherwise the file on disk is written. Missing files are created.
+
+==============================================================================
+9. OPTIONS                                                   *ai-chat-options*
+
+Pass options to `setup()`. The defaults are: >lua
+
+    require("ai-chat").setup({
+      model = "claude-sonnet-4-6",
+      max_tokens = 8192,
+      window = { width = 0.4, input_height = 5, side = "left" },
+      context = { file_glob = { max_files = 20, max_bytes = 200000 } },
+      providers = {},
+      workflows = {},
+      deno_script = nil,
+    })
+<
+                                                        *ai-chat-option-model*
+model           Model of new sessions. Change it per session with
+                |ai-chat-/model|.
+                                                   *ai-chat-option-max_tokens*
+max_tokens      Maximum output tokens per request.
+                                                       *ai-chat-option-window*
+window          `width` is a fraction of the editor width. `input_height` is
+                the height of the input pane in lines, including the line that
+                shows the sticky context. The chat opens on the left.
+                                                      *ai-chat-option-context*
+context         `file_glob.max_files` and `file_glob.max_bytes` limit `@file:`
+                globs. Both must be numbers of 1 or more. A single
+                `@file:{path}` is not limited.
+                                                    *ai-chat-option-providers*
+providers       Endpoints for other models (|ai-chat-providers|).
+                                                    *ai-chat-option-workflows*
+workflows       Your own workflows (|ai-chat-workflows|).
+                                                  *ai-chat-option-deno_script*
+deno_script     Path of the Deno script. `nil` uses the one in the plugin.
+
+==============================================================================
+10. PROVIDERS                                              *ai-chat-providers*
+
+Send some models to another Anthropic-compatible endpoint: >lua
+
+    providers = {
+      {
+        match = "^deepseek",  -- Lua pattern for the model name
+        base_url = "https://api.deepseek.com/anthropic",
+        api_key_env = "DEEPSEEK_API_KEY",
+      },
+    }
+<
+The first matching entry is used. Models that match nothing use Anthropic and
+`ANTHROPIC_API_KEY`. If the variable named by `api_key_env` is not set, the
+request fails; the Anthropic key is never sent to a provider.
+
+==============================================================================
+11. WORKFLOWS                                              *ai-chat-workflows*
+
+|ai-chat-/workflow| runs several steps, each with its own persona. The builtin
+`default` plans, implements and reviews, then fixes and reviews again until
+the review approves or `max_steps` (10) is reached. Edits are never applied
+automatically. <C-c> stops a workflow, and `R` resumes an aborted one.
+
+Define your own in |ai-chat-option-workflows|, or per project in
+`.ai-chat/workflows.lua` (read after Neovim's trust check): >lua
+
+    return {
+      review = {
+        max_steps = 4,
+        steps = {
+          {
+            name = "review",
+            persona = "You are a code reviewer.",
+            instruction = "{task}",
+          },
+        },
+      },
+    }
+<
+A step needs `name`, `persona` and `instruction`. `model`, `rules`, `next` and
+`edits` are optional.
+
+==============================================================================
+12. SKILLS                                                    *ai-chat-skills*
+
+`@skill:{name}` adds the body of a Claude Code skill to the prompt. Skills are
+read from `~/.claude/skills/{name}/SKILL.md` and, in the working directory,
+`.claude/skills/{name}/SKILL.md`. The personal one wins if both exist.
+
+==============================================================================
+13. CLAUDE.MD AND HOOKS                                *ai-chat-project-files*
+
+`~/.claude/CLAUDE.md` and the project's `CLAUDE.md` (or `.claude/CLAUDE.md`)
+are added to the system prompt on every send. `@path` imports are expanded.
+
+Normal chat also runs the `UserPromptSubmit` and `Stop` command hooks of the
+project's `.claude/settings.json`, after Neovim's trust check.
+
+==============================================================================
+14. HEALTH CHECK                                              *ai-chat-health*
+
+`:checkhealth ai-chat` checks the Neovim and Deno versions, the `providers`
+entries and whether the API key variables are set. A missing key is an error
+if the default model needs it, and a warning otherwise. Key values are never
+shown, and no request is sent.
+
+ vim:tw=78:ts=8:ft=help:norl:

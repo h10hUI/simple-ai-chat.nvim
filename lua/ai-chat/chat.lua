@@ -47,13 +47,6 @@ local COMPACT_SYSTEM = [[
 要約は必ず会話で使われている言語（日本語の会話なら日本語）で書き、中国語など他の言語に切り替えないでください。
 ]]
 
-local function resolve_provider(providers, model)
-  for _, p in ipairs(providers or {}) do
-    if model:match(p.match) then return p end
-  end
-  return nil
-end
-
 -- BASE_SYSTEM + CLAUDE.md + 要約 + スキル一覧 + persona + /system + notice の順に連結する。
 -- 要約とスキル一覧は通常チャットだけが渡す（workflow は渡さない）。persona / notice は workflow 用。
 local function build_system(user_system, persona, notice, summary, skill_index)
@@ -696,7 +689,7 @@ local function run_request(opts, req, cb)
 
   state.job_id = job.start({
     deno_script = opts.deno_script,
-    provider = resolve_provider(opts.providers, req.model),
+    provider = job.resolve_provider(opts.providers, req.model),
     payload = {
       model = req.model,
       system = req.system,

@@ -1,5 +1,13 @@
 local M = {}
 
+-- モデル名に最初にマッチした providers の項目を返す。無ければ nil（Anthropic を使う）。
+function M.resolve_provider(providers, model)
+  for _, p in ipairs(providers or {}) do
+    if model:match(p.match) then return p end
+  end
+  return nil
+end
+
 local DONE_MARKER = "\n[DONE]\n"
 
 -- s の末尾が prefix の先頭部分（proper prefix）に一致する最長長を返す。
