@@ -28,6 +28,7 @@
 | --- | --- | --- |
 | Neovim | 0.9 以上 | ERROR |
 | Deno | `PATH` にあり 1.40 以上 | 無い・実行に失敗・1.40 未満は ERROR。バージョンを読み取れないときは WARN |
+| `providers` 全体 | 抜けのないリスト（空も可） | ERROR。キー付きや途中に抜けのあるテーブルは、送信時に無視されて Anthropic に接続されるため |
 | `providers` の各項目 | `match` / `base_url` / `api_key_env` が文字列で、`match` を既定モデル名と照合してもエラーにならない | ERROR（その項目のキーは確認しない） |
 | API キー | 環境変数が設定済み | 既定モデル（`setup()` の `model`）が使うキーなら ERROR、それ以外は WARN |
 

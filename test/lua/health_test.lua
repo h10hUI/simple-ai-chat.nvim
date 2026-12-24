@@ -75,6 +75,12 @@ return {
     eq(level(results, "providers[3]"), "error")
     eq(level(results, "ANTHROPIC_API_KEY"), "ok")
     eq(level(collect({ providers = "x" }), "must be a list"), "error")
+    -- ipairs で読み飛ばされる書き方。送信時は Anthropic に接続されるため、見逃さない。
+    eq(level(collect({ providers = DEEPSEEK }), "must be a list"), "error")
+    eq(level(collect({ providers = { deepseek = DEEPSEEK } }), "must be a list"), "error")
+    eq(level(collect({ providers = { [2] = DEEPSEEK } }), "must be a list"), "error")
+    eq(level(collect({ providers = { DEEPSEEK, nil, DEEPSEEK } }), "must be a list"), "error")
+    eq(level(collect({ providers = {} }), "must be a list"), nil)
   end,
 
   ["health: check() reports through vim.health"] = function()

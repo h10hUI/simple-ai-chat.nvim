@@ -50,10 +50,22 @@ local function check_deno(add, deps)
   end
 end
 
+-- 送信時は ipairs で読むため、キー付きや途中に抜けのあるテーブルの項目は無視される。
+-- vim.tbl_islist は途中の抜けを見逃すことがあるので使わない。
+local function is_list(t)
+  if type(t) ~= "table" then return false end
+  local total = 0
+  for _ in pairs(t) do total = total + 1 end
+  local listed = 0
+  for _ in ipairs(t) do listed = listed + 1 end
+  return total == listed
+end
+
 -- 正しい providers の項目だけを返し、不正な項目は ERROR にする。
 local function check_providers(add, providers, model)
-  if type(providers) ~= "table" then
-    add("error", "`providers` must be a list")
+  if not is_list(providers) then
+    add("error", "`providers` must be a list of tables without gaps or named keys",
+      "Write it as `providers = { { match = ... } }` (see :help ai-chat-providers)")
     return {}
   end
   local valid = {}

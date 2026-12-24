@@ -106,7 +106,9 @@ Input pane ~
 Write these in a prompt. They are expanded when you send.
 
 @buf                    The buffer focused before the chat was opened.
-@bufs                   All loaded regular buffers.
+@bufs                   All regular buffers that are listed or shown in a
+                        window. Listed buffers that are not loaded yet (e.g.
+                        added with |:badd|) are read from disk.
 @sel                    The last visual selection.
 @diag                   Diagnostics of the original buffer (builtin LSP and
                         coc.nvim).

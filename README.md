@@ -177,7 +177,7 @@ Reference `@` tokens in your prompt; they are expanded into the message.
 | Token | Content | Pin |
 | --- | --- | --- |
 | `@buf` | The buffer focused before opening chat | ✓ |
-| `@bufs` | All loaded regular buffers | ✓ |
+| `@bufs` | All regular buffers that are listed or shown in a window. Listed but unloaded ones (e.g. added with `:badd`) are read from disk | ✓ |
 | `@sel` | Last visual selection (auto-set when opened from visual mode) | ✓ |
 | `@file:<path>` | File contents. With `*` `?` `[...]` `{...}`: glob (files only, 20 files / 200 KB max by default); add `!<pattern>` to exclude files | ✓ |
 | `@tree` / `@tree:<dir>` | File list of the working directory or a subdirectory (git-aware) | ✓ |
