@@ -42,7 +42,7 @@ Neovim 上で動作する AI チャットプラグイン。**Lua（UI／Neovim �
 | `overview.md` | 全体仕様（UI・キーマップ・プロトコル・コンテキスト表・差分適用・スコープ外） |
 | `deepseek-provider-spec.md` | モデル名に応じた接続先の切り替え（`providers`） |
 | `cmd-context-spec.md` | `@cmd` コンテキスト（外部コマンド出力の添付） |
-| `file-glob-spec.md` | `@file:` の glob 展開（ファイルのみ・パス昇順・既定 20 ファイル／200KB 上限、`setup()` で変更可） |
+| `file-glob-spec.md` | `@file:` の glob 展開（ファイルのみ・パス昇順・`!` による除外・既定 20 ファイル／200KB 上限、`setup()` で変更可） |
 | `tree-grep-context-spec.md` | `@tree` / `@tree:<dir>` / `@grep:<pattern>`（git 利用とフォールバック・上限・タイムアウト・出力ペイン表示） |
 | `claude-md-import-spec.md` | CLAUDE.md の `@import` 展開と `~/.claude/CLAUDE.md` の読み込み |
 | `workflow-spec.md` | `/workflow`（複数ペルソナによる plan → implement → review → fix のループ実行）。進捗 HUD・終了サマリ・適用候補の自動 diff・`R` による ABORT 後の再開も含む |

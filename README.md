@@ -177,7 +177,7 @@ Reference `@` tokens in your prompt; they are expanded into the message.
 | `@buf` | The buffer focused before opening chat | ✓ |
 | `@bufs` | All loaded regular buffers | ✓ |
 | `@sel` | Last visual selection (auto-set when opened from visual mode) | ✓ |
-| `@file:<path>` | File contents. With `*` `?` `[...]` `{...}`: glob (files only, 20 files / 200 KB max by default) | ✓ |
+| `@file:<path>` | File contents. With `*` `?` `[...]` `{...}`: glob (files only, 20 files / 200 KB max by default); add `!<pattern>` to exclude files | ✓ |
 | `@tree` / `@tree:<dir>` | File list of the working directory or a subdirectory (git-aware) | ✓ |
 | `@grep:<pattern>` | Search results (POSIX extended regex; no spaces in the pattern) | ✓ |
 | `@diag` | LSP diagnostics of the original buffer (builtin LSP + coc.nvim) | ✓ |
@@ -187,6 +187,7 @@ Reference `@` tokens in your prompt; they are expanded into the message.
 ```
 @diag fix all the errors please
 @file:lua/ai-chat/*.lua explain how these modules fit together
+@file:src/**/*.ts!*test*!*.d.ts review these files
 @tree:lua list the modules
 @grep:build_user_content where is this used?
 @cmd:`git diff --staged` write a commit message for this
@@ -197,6 +198,10 @@ Reference `@` tokens in your prompt; they are expanded into the message.
   also shown in the output pane.
 - `@cmd`, `@tree` and `@grep:` stop after 10 seconds (`[timeout after 10s]`).
   Output limits: `@cmd` 100 KB, `@tree` 2,000 entries / 100 KB, `@grep:` 500 lines / 100 KB.
+- Exclude files from a glob with `!<pattern>` (repeatable). A pattern without `/` is
+  compared with the file name (`!*test*`), one with `/` with the whole path
+  (`!*/node_modules/*`). Matching is case-sensitive, and excluded files do not
+  count toward the limits.
 - The `@file:` glob limits can be changed with `context.file_glob` in `setup()`.
   Values must be numbers of 1 or more; invalid values show a warning and fall back to the default.
 - `@cmd` cannot be pinned (it would re-run on every send).

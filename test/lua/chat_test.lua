@@ -523,6 +523,14 @@ return {
     open()
     eq(gp_at("@file:$HOME/x/*.lua", 0), "📌 @file:$HOME/x/*.lua")
     open()
+    eq(gp_at("@file:src/*.ts!*test*!*.d.ts を確認", 0), "📌 @file:src/*.ts!*test*!*.d.ts")
+    open()
+    eq(gp_at("@file:src/*.txt![^b]*!*2* を確認", 0), "📌 @file:src/*.txt![^b]*!*2*")
+    open()
+    eq(gp_at("@file:src/a.ts!", 0), "📌 @file:src/a.ts")
+    open()
+    eq(gp_at("@diag!", 0), "📌 @diag")
+    open()
     eq(gp_at("@grep:foo.*", 0), "📌 @grep:foo.*")
   end,
 

@@ -24,9 +24,29 @@
 - glob 記号を含まないパスは、既存の `context_file`（`vim.fn.expand` + `readfile`）をそのまま通す。
 - `~` と `$ENV` は `vim.fn.glob(pattern, false, true)` が展開する。`glob()` に渡すのは生のパターンで、`expand()` で先に 1 本の文字列へ潰さない（glob が失われるため）。
 
+### 除外（`!`）
+
+`@file:<glob>!<除外パターン>` で、glob に一致したファイルの一部を外す。`!` で区切って複数指定できる。
+
+```text
+@file:src/**/*.ts!*test*              名前に test を含むファイルを除外
+@file:src/**/*.ts!*test*!*.d.ts       複数の除外
+@file:**/*.ts!*/node_modules/*        node_modules の中を除外
+```
+
+- `/` を含まない除外パターンは**ファイル名だけ**と比べる。`!*test*` は `src/a.test.ts` を外すが、`src/test/c.ts` は外さない。
+- `/` を含む除外パターンは**一致したパス全体**と比べる。`*` は `/` もまたぐ。先頭に `/` を補った形とも比べるので、`*/node_modules/*` は相対パスの先頭にある `node_modules/` にも効く。
+- 除外パターンは `vim.fn.glob2regpat()` で解釈する（`*` `?` `[...]` `{...}`）。`ignorecase` に関わらず大文字と小文字を区別する。`~` と `$ENV` は展開しない。
+- 除外は上限の計算より先に行う。外したファイルは件数・サイズ・`[truncated: ...]` の件数に含めない。
+- 空の除外（末尾の `!` など）は無視する。全ファイルが外れたら `[Error: no files match: <pattern>]`。
+- 解釈できない除外パターン（`{` の閉じ忘れなど）は、除外なしで送らず `[Error: invalid exclude pattern: <除外パターン>]` にする。
+- 文字クラスの中の `!`（`[!]`）は区切りとして扱わない。文字クラスの否定は Neovim の `glob()` と同じく `[^a]` と書く（`[!a]` は「`!` か `a`」の意味になる）。
+- 除外が効くのはトークンが glob 記号を含むときだけ。`a!b.txt` のような単一パスと、トークン全体と同名の実在ファイルは従来どおり読む。
+- glob 側で `!` をファイル名の文字として使うことはできない（文字クラス `[!]` の中を除く）。
+
 ### 展開と整形
 
-- `vim.fn.glob(pattern, false, true)` の結果からディレクトリ（`vim.fn.isdirectory(path) == 1`）を除外し、ファイルだけをパス昇順に並べる。
+- `vim.fn.glob(pattern, false, true)` の結果からディレクトリ（`vim.fn.isdirectory(path) == 1`）と、`!` の除外に一致したファイルを外し、ファイルだけをパス昇順に並べる。
 - 各ファイルを `readfile` で読み、ファイルタイプ付きのフェンス（` ```<lang>:<path>` ... ` ``` `）にする。読み込みに失敗したファイルは `[Error reading file: <path>]` を 1 要素として扱う。
 - 要素を空行区切りで連結し、全体を 1 つの `<context @file:<pattern>>` ブロックに入れる。
 
@@ -61,13 +81,13 @@ require("ai-chat").setup({
 
 | ファイル | 変更内容 |
 | --- | --- |
-| `lua/ai-chat/context.lua` | `has_glob_chars`、`context_file_glob` を追加し、`build_user_content` の `file` 分岐で glob の有無を切り替える。既定の上限値（20 ファイル / 200 KB）を定数化し、第 4 引数 `context_opts` の `file_glob` があればそれを優先する。 |
+| `lua/ai-chat/context.lua` | `has_glob_chars`、`split_excludes`、`build_excluder`、`context_file_glob` を追加し、`build_user_content` の `file` 分岐で glob の有無を切り替える。既定の上限値（20 ファイル / 200 KB）を定数化し、第 4 引数 `context_opts` の `file_glob` があればそれを優先する。 |
 | `lua/ai-chat/init.lua` | 既定値 `context.file_glob` を追加し、`setup()` で不正な値を警告して既定値に戻す。 |
-| `lua/ai-chat/chat.lua` | `build_user_content` の呼び出し 3 か所（通常送信・`/retry <text>`・`/workflow`）で `opts.context` を渡す。 |
+| `lua/ai-chat/chat.lua` | `build_user_content` の呼び出し 3 か所（通常送信・`/retry <text>`・`/workflow`）で `opts.context` を渡す。`gp` で `@file:` の除外指定も切り出す（末尾の `!` は落とす）。 |
 | `lua/ai-chat/completion.lua` | 変更なし。`@file:` の補完は従来のまま。 |
-| `test/lua/context_test.lua` | glob のソート・ディレクトリ除外・一致なし・件数上限・バイト上限・設定した上限・単一パス維持を検証する。 |
+| `test/lua/context_test.lua` | glob のソート・ディレクトリ除外・一致なし・件数上限・バイト上限・設定した上限・除外・単一パス維持を検証する。 |
 | `test/lua/init_test.lua` | 上限の既定値・部分的な上書き・不正な値の警告と既定値への復帰を検証する。 |
-| `test/lua/chat_test.lua` | 通常送信・`/retry <text>`・`/workflow` に設定した上限が届くことを検証する。 |
+| `test/lua/chat_test.lua` | 通常送信・`/retry <text>`・`/workflow` に設定した上限が届くことと、`gp` が除外指定を保つことを検証する。 |
 
 - glob の展開はプロンプト送信時（`build_user_content` 内）に同期的に行う。
 - 上限の既定値と記号はこの仕様を正とし、実装では定数にする。
@@ -82,6 +102,7 @@ require("ai-chat").setup({
 
 ## 決定事項
 
+- 除外は `!` で同じトークンに続けて書く。別トークンにすると、どの `@file:` に効くかが曖昧になるため。
 - glob はシェルではなく `vim.fn.glob` を使う。外部コマンドを起動しない。
 - 対象はファイルのみ。ディレクトリは一致しても除外する。
 - 並び順はパス昇順。入力順や更新時刻は使わない。

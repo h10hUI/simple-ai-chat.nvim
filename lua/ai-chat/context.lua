@@ -150,15 +150,73 @@ local function has_glob_chars(path)
   return path:find("[*?%[%]{}]") ~= nil
 end
 
+-- `<glob>!<除外>!<除外>...` を分ける。`[!]` のような文字クラス内の `!` では分けない。
+local function split_excludes(arg)
+  local parts = {}
+  local start, i = 1, 1
+  while i <= #arg do
+    local char = arg:sub(i, i)
+    if char == "[" then
+      -- `[` 直後の `]` / `!]` は文字クラスの中身なので、閉じ括弧は 2 文字先から探す。
+      local close = arg:find("]", i + 2, true)
+      if close and not arg:sub(i, close):find("/", 1, true) then i = close end
+    elseif char == "!" then
+      table.insert(parts, arg:sub(start, i - 1))
+      start = i + 1
+    end
+    i = i + 1
+  end
+  table.insert(parts, arg:sub(start))
+  local include = table.remove(parts, 1)
+  return include, vim.tbl_filter(function(part) return part ~= "" end, parts)
+end
+
+-- 除外パターンの判定関数を返す。解釈できないパターンがあれば nil とそのパターンを返す。
+local function build_excluder(excludes)
+  local matchers = {}
+  for _, exclude in ipairs(excludes) do
+    local ok, regex = pcall(function()
+      -- `\C`: ユーザーの ignorecase 設定に左右されないようにする。
+      return vim.regex("\\C" .. vim.fn.glob2regpat(exclude))
+    end)
+    if not ok then return nil, exclude end
+    table.insert(matchers, { regex = regex, full_path = exclude:find("/", 1, true) ~= nil })
+  end
+  return function(path)
+    for _, m in ipairs(matchers) do
+      if m.full_path then
+        -- 先頭に `/` を足した形も試し、`*/dir/*` を相対パスの先頭の dir にも効かせる。
+        if m.regex:match_str(path) or m.regex:match_str("/" .. path) then return true end
+      elseif m.regex:match_str(vim.fn.fnamemodify(path, ":t")) then
+        return true
+      end
+    end
+    return false
+  end
+end
+
+-- `{` の閉じ忘れなどで expand() がエラーになるパターンは、実在しないものとして扱う。
+local function is_existing_file(path)
+  local ok, expanded = pcall(vim.fn.expand, path)
+  return ok and vim.fn.filereadable(expanded) == 1
+end
+
 local function context_file_glob(pattern, limits)
   limits = limits or {}
   local max_files = limits.max_files or FILE_GLOB_MAX_FILES
   local max_bytes = limits.max_bytes or FILE_GLOB_MAX_BYTES
+  local include, excludes = split_excludes(pattern)
+  local is_excluded, invalid = build_excluder(excludes)
+  if not is_excluded then
+    return "[Error: invalid exclude pattern: " .. invalid .. "]"
+  end
   -- `~` と `$ENV` は vim.fn.glob が展開する。シェルは使わない。
-  local matches = vim.fn.glob(pattern, false, true)
+  local matches = vim.fn.glob(include, false, true)
   local files = {}
   for _, path in ipairs(matches) do
-    if vim.fn.isdirectory(path) == 0 then table.insert(files, path) end
+    if vim.fn.isdirectory(path) == 0 and not is_excluded(path) then
+      table.insert(files, path)
+    end
   end
   table.sort(files)
 
@@ -684,7 +742,7 @@ function M.build_user_content(prompt, state, deps, context_opts)
       body = context_diag(state)
     elseif t.kind == "file" then
       -- `[id].tsx` のように glob 文字を含む実在パスは単一ファイルとして読む。
-      if has_glob_chars(t.arg) and vim.fn.filereadable(vim.fn.expand(t.arg)) == 0 then
+      if has_glob_chars(t.arg) and not is_existing_file(t.arg) then
         body = context_file_glob(t.arg, context_opts and context_opts.file_glob)
       else
         body = context_file(t.arg)
