@@ -2652,6 +2652,28 @@ return {
     eq(#msgs, 0)
   end,
 
+  ["input height is kept when other windows open and close, also after restore"] = function()
+    local lines = vim.o.lines
+    vim.o.lines = 40
+    local ok, err = pcall(function()
+      open()
+      for _ = 1, 2 do
+        local win = find_win("ai-chat-input")
+        eq(vim.api.nvim_win_get_height(win), OPTS.window.input_height)
+        vim.cmd("copen")
+        vim.cmd("cclose")
+        eq(vim.api.nvim_win_get_height(win), OPTS.window.input_height)
+        vim.cmd("wincmd =")
+        eq(vim.api.nvim_win_get_height(win), OPTS.window.input_height)
+        -- 2 周目は、非表示から復元したウィンドウで同じことを確かめる。
+        chat.close()
+        chat.open(OPTS)
+      end
+    end)
+    vim.o.lines = lines
+    if not ok then error(err) end
+  end,
+
   ["open: visible open only focuses input and keeps the session"] = function()
     open()
     send("hello")

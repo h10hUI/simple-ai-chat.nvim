@@ -80,7 +80,7 @@
 2. 新規オープンと同じ規則で現在のタブに 2 ウィンドウを作る。
    - `topleft vsplit`、幅 `math.floor(vim.o.columns * opts.window.width)`
    - その下に `rightbelow split`、高さ `opts.window.input_height`
-   - ウィンドウローカル設定（`number` / `relativenumber`、入力ペインは `signcolumn`）を新規と同じ値にする。
+   - ウィンドウローカル設定（`number` / `relativenumber`、入力ペインは `signcolumn` / `winfixheight`）を新規と同じ値にする。
 3. `state.output_buf` / `state.input_buf` を新しいウィンドウへ `nvim_win_set_buf` で再アタッチする。
 4. `update_winbar()`（`state.stickies` から入力 winbar）と `update_output_winbar()`（`state.hud` から出力 winbar）を呼ぶ。`BufWinEnter` の既存 autocmd はセッション生存期間中そのまま使う。
 5. `focus_input()` で入力ペインへフォーカスする。
